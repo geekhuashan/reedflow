@@ -1,0 +1,40 @@
+{
+  "projectId": "13613761752063978435",
+  "projectName": "projects/13613761752063978435",
+  "projectUrl": "https://stitch.withgoogle.com/projects/13613761752063978435",
+  "title": "ReedFlow — Pure Monochrome Gray (Android)",
+  "designSystem": {
+    "assetId": "15577343285104586195",
+    "name": "assets/15577343285104586195",
+    "displayName": "Pure Monochrome Gray"
+  },
+  "screens": [
+    {
+      "slug": "01-subscriptions-monochrome",
+      "id": "93edf250b27249d39cc45b0c9f854a2f",
+      "name": "projects/13613761752063978435/screens/93edf250b27249d39cc45b0c9f854a2f",
+      "title": "ReedFlow — Subscriptions",
+      "deviceType": "MOBILE",
+      "width": "780",
+      "height": "1768"
+    },
+    {
+      "slug": "02-timeline-monochrome",
+      "id": "b47f61b6084945efb4225c956cce888e",
+      "name": "projects/13613761752063978435/screens/b47f61b6084945efb4225c956cce888e",
+      "title": "ReedFlow — 中文资讯",
+      "deviceType": "MOBILE",
+      "width": "780",
+      "height": "1768"
+    },
+    {
+      "slug": "03-reader-monochrome",
+      "id": "6ae544a593d74b06b1992a993fa2a3d6",
+      "name": "projects/13613761752063978435/screens/6ae544a593d74b06b1992a993fa2a3d6",
+      "title": "ReedFlow — Article Reader",
+      "deviceType": "MOBILE",
+      "width": "780",
+      "height": "2610"
+    }
+  ]
+}
