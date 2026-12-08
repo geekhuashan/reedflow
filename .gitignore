@@ -1,0 +1,32 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+**/build/
+captures/
+.cxx/
+.externalNativeBuild/
+
+# Local environment & IDE
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Private signing credentials & release artifacts (never commit to Git)
+.private/
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.apk
+*.aab
+*.apks
+
+# Local environment files
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
