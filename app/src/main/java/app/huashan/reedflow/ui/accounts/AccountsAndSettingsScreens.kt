@@ -588,6 +588,23 @@ fun SettingsAndSyncScreen(
                             Spacer(modifier = Modifier.height(18.dp))
                             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                             Spacer(modifier = Modifier.height(14.dp))
+                            Text("MARK AS READ BEHAVIOR", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            MonochromeToggleRow(
+                                title = "点开文章自动标为已读 (Mark Read on Open)",
+                                subtitle = "默认开启：点击进入阅读页时自动标为已读",
+                                checked = preferences.markReadOnOpen,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(markReadOnOpen = v) } }
+                            )
+                            MonochromeToggleRow(
+                                title = "滚动浏览自动标为已读 (Mark Read on Scroll)",
+                                subtitle = "在全部未读、分组或单个 RSS 列表向下滚动经过时自动标为已读",
+                                checked = preferences.markReadOnScroll,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(markReadOnScroll = v) } }
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(10.dp))
                             MonochromeToggleRow(
                                 title = "Auto Full-Text Readability (≡)",
                                 subtitle = "Automatically extract full article body on open",
@@ -644,6 +661,15 @@ fun SettingsAndSyncScreen(
                                     val next = all[(all.indexOf(preferences.swipeLeftAction) + 1) % all.size]
                                     onUpdatePreference { it.copy(swipeLeftAction = next) }
                                 }
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            MonochromeToggleRow(
+                                title = "滚动浏览自动标为已读 (Mark Read on Scroll)",
+                                subtitle = "在全部未读、分组或单个 RSS 内向下滚动到哪就标为已读",
+                                checked = preferences.markReadOnScroll,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(markReadOnScroll = v) } }
                             )
                         }
                     }

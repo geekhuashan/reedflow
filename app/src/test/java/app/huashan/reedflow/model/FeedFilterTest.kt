@@ -213,6 +213,7 @@ class FeedFilterTest {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.2", "v0.1-beta.3"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.3", "v0.1-beta.4"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.4", "v0.1-beta.5"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.5", "v0.1-beta.6"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -329,5 +330,12 @@ class FeedFilterTest {
 
         val embed = blocks.filterIsInstance<ArticleBlock.EmbeddedMedia>().first()
         assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", embed.url)
+    }
+
+    @Test
+    fun `reader preferences default markReadOnOpen to true and markReadOnScroll to optional false`() {
+        val defaults = app.huashan.reedflow.model.ReaderPreferences()
+        assertTrue(defaults.markReadOnOpen)
+        assertFalse(defaults.markReadOnScroll)
     }
 }

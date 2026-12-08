@@ -26,6 +26,10 @@ sealed interface ArticleBlock {
 
 object HtmlArticleParser {
 
+    private val parsedBlocksCache = object : java.util.LinkedHashMap<Int, List<ArticleBlock>>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, List<ArticleBlock>>?): Boolean = size > 20
+    }
+
     private val stripBlockRegex = Regex(
         "(?is)<(script|style|noscript|svg|nav|footer|aside|form)\\b[^>]*>.*?</\\1>"
     )
@@ -63,6 +67,10 @@ object HtmlArticleParser {
 
     fun parseBlocks(html: String, baseUrl: String = ""): List<ArticleBlock> {
         if (html.isBlank()) return emptyList()
+        val cacheKey = 31 * html.hashCode() + baseUrl.hashCode()
+        synchronized(parsedBlocksCache) {
+            parsedBlocksCache[cacheKey]?.let { return it }
+        }
         val sanitized = absolutizeImgUrls(
             stripBlockRegex.replace(commentRegex.replace(html, ""), ""),
             baseUrl
@@ -171,7 +179,11 @@ object HtmlArticleParser {
                 .forEach { (txt, links) -> blocks += ArticleBlock.Paragraph(txt, links) }
         }
 
-        return deduplicateAdjacent(blocks)
+        val result = deduplicateAdjacent(blocks)
+        synchronized(parsedBlocksCache) {
+            parsedBlocksCache[cacheKey] = result
+        }
+        return result
     }
 
     fun extractFirstImageUrl(html: String, baseUrl: String = ""): String? {

@@ -454,6 +454,10 @@ class CloudAndLocalSyncCoordinator(
     suspend fun hydrateMinifluxFeedsOnDemand(targetFeeds: List<app.huashan.reedflow.model.FeedSubscription>) =
         withContext(Dispatchers.IO) {
             if (targetFeeds.isEmpty()) return@withContext
+            val syncedAccountIds = targetFeeds.map { it.accountId }.distinct()
+            for (acctId in syncedAccountIds) {
+                runCatching { flushAccountPendingQueue(acctId) }
+            }
             val accountsById = database.getAccounts().associateBy { it.id }
             val syncChanged = preferencesStore.state.value.syncChangedContent
             for (feed in targetFeeds.take(12)) {
@@ -495,6 +499,10 @@ class CloudAndLocalSyncCoordinator(
     suspend fun markMinifluxFeedsAllReadOnServer(targetFeeds: List<app.huashan.reedflow.model.FeedSubscription>) =
         withContext(Dispatchers.IO) {
             if (targetFeeds.isEmpty()) return@withContext
+            val syncedAccountIds = targetFeeds.map { it.accountId }.distinct()
+            for (acctId in syncedAccountIds) {
+                runCatching { flushAccountPendingQueue(acctId) }
+            }
             val accountsById = database.getAccounts().associateBy { it.id }
             for (feed in targetFeeds) {
                 val acct = accountsById[feed.accountId] ?: continue

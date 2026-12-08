@@ -38,6 +38,8 @@ class PreferencesStore(context: Context) {
             readerFontSizeSp = migratedSize.coerceIn(15f, 30f),
             bionicReadingEnabled = prefs.getBoolean("bionic_reading", false),
             autoFullTextEnabled = prefs.getBoolean("auto_full_text", false),
+            markReadOnOpen = prefs.getBoolean("mark_read_on_open", true),
+            markReadOnScroll = prefs.getBoolean("mark_read_on_scroll", false),
             syncChangedContent = prefs.getBoolean("sync_changed_content", true),
             useMinifluxFetchContent = prefs.getBoolean("use_miniflux_fetch_content", true),
             swipeRightAction = SwipeAction.fromId(prefs.getString("swipe_right", SwipeAction.TOGGLE_READ.id)),
@@ -54,6 +56,8 @@ class PreferencesStore(context: Context) {
             .putFloat("reader_font_size_sp", next.readerFontSizeSp.coerceIn(15f, 30f))
             .putBoolean("bionic_reading", next.bionicReadingEnabled)
             .putBoolean("auto_full_text", next.autoFullTextEnabled)
+            .putBoolean("mark_read_on_open", next.markReadOnOpen)
+            .putBoolean("mark_read_on_scroll", next.markReadOnScroll)
             .putBoolean("sync_changed_content", next.syncChangedContent)
             .putBoolean("use_miniflux_fetch_content", next.useMinifluxFetchContent)
             .putString("swipe_right", next.swipeRightAction.id)

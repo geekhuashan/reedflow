@@ -14,6 +14,7 @@ import app.huashan.reedflow.model.SyncAccount
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
 
 data class PendingSyncRecord(
     val id: Long,
@@ -27,6 +28,21 @@ class ReedFlowDatabase(context: Context) :
 
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    // Protects recent local read/star actions against in-flight background sync snapshots
+    // started before the user tapped or scrolled past an article (30-second grace window).
+    private val recentLocalMutationMs = ConcurrentHashMap<String, Long>()
+
+    private fun recordLocalMutation(accountId: Long, remoteId: String) {
+        recentLocalMutationMs["$accountId:$remoteId"] = System.currentTimeMillis()
+    }
+
+    private fun isProtectedByRecentLocalMutation(accountId: Long, remoteId: String, nowMs: Long): Boolean {
+        val ts = recentLocalMutationMs["$accountId:$remoteId"] ?: return false
+        if (nowMs - ts < 30_000L) return true
+        recentLocalMutationMs.remove("$accountId:$remoteId", ts)
+        return false
+    }
 
     init {
         setWriteAheadLoggingEnabled(true)
@@ -343,6 +359,7 @@ class ReedFlowDatabase(context: Context) :
             }
         }
 
+        val nowMs = System.currentTimeMillis()
         db.beginTransaction()
         try {
             for (item in incoming) {
@@ -381,7 +398,11 @@ class ReedFlowDatabase(context: Context) :
                     db.insertWithOnConflict("entries", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
                 } else {
                     val cv = ContentValues()
-                    if (item.authoritativeStatusFromServer && item.remoteId !in pendingRemoteIds) {
+                    val locallyProtected = isProtectedByRecentLocalMutation(accountId, item.remoteId, nowMs)
+                    if (item.authoritativeStatusFromServer &&
+                        item.remoteId !in pendingRemoteIds &&
+                        !locallyProtected
+                    ) {
                         cv.put("is_unread", if (item.isUnread) 1 else 0)
                         cv.put("is_starred", if (item.isStarred) 1 else 0)
                     }
@@ -494,6 +515,7 @@ class ReedFlowDatabase(context: Context) :
     }
 
     fun setArticleUnread(article: ArticleItem, unread: Boolean, enqueueRemoteSync: Boolean = true) {
+        recordLocalMutation(article.accountId, article.remoteId)
         val db = writableDatabase
         val cv = ContentValues().apply { put("is_unread", if (unread) 1 else 0) }
         val updated = db.update("entries", cv, "id = ? AND is_unread != ?", arrayOf(article.id.toString(), if (unread) "1" else "0"))
@@ -522,32 +544,41 @@ class ReedFlowDatabase(context: Context) :
         bumpRevision()
     }
 
-    fun markArticlesReadBatch(articles: List<ArticleItem>) {
-        if (articles.isEmpty()) return
+    fun markArticlesReadBatch(articles: List<ArticleItem>, notifyMessage: Boolean = true): Int {
+        if (articles.isEmpty()) return 0
         val db = writableDatabase
+        var markedCount = 0
         db.beginTransaction()
         try {
             val cv = ContentValues().apply { put("is_unread", 0) }
             for (art in articles) {
                 if (art.isUnread) {
+                    recordLocalMutation(art.accountId, art.remoteId)
                     val updated = db.update("entries", cv, "id = ? AND is_unread = 1", arrayOf(art.id.toString()))
                     if (updated > 0) {
+                        markedCount++
                         db.execSQL(
                             "UPDATE feeds SET server_unread_count = MAX(0, server_unread_count - 1) WHERE id = ? AND server_unread_count >= 0",
                             arrayOf<Any>(art.feedId)
                         )
+                        enqueueIfCloudAccountInTx(db, art.accountId, art.remoteId, PendingSyncOperation.MARK_READ)
                     }
-                    enqueueIfCloudAccountInTx(db, art.accountId, art.remoteId, PendingSyncOperation.MARK_READ)
                 }
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        bumpRevision()
+        if (markedCount > 0 && notifyMessage) {
+            bumpRevision()
+        } else if (markedCount > 0) {
+            bumpRevision()
+        }
+        return markedCount
     }
 
     fun setArticleStarred(article: ArticleItem, starred: Boolean, enqueueRemoteSync: Boolean = true) {
+        recordLocalMutation(article.accountId, article.remoteId)
         val cv = ContentValues().apply { put("is_starred", if (starred) 1 else 0) }
         writableDatabase.update("entries", cv, "id = ?", arrayOf(article.id.toString()))
         if (enqueueRemoteSync) {

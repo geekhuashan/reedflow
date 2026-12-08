@@ -59,9 +59,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
@@ -248,10 +251,10 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
             when {
                 wantsModal -> viewModel.navigateTo(lastReadingRoute)
                 wantsReader -> {
-                    val ret = (effectiveReadingRoute as? ReedFlowRoute.Reader)?.returnScope
+                    val ret = retainedReaderRoute?.returnScope
                         ?: retainedTimelineScope
                         ?: TimelineScope.AllUnread
-                    viewModel.openTimeline(ret)
+                    viewModel.closeReader(ret)
                 }
                 wantsTimeline -> viewModel.navigateTo(ReedFlowRoute.Subscriptions)
             }
@@ -331,8 +334,20 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
             // ---- Layer 1: Date-Grouped Timeline (Push +100% -> 0%, parallax -28% under Reader) ----
             val activeScope = retainedTimelineScope
             if (activeScope != null) {
-                val visibleArticles = remember(state.articles, activeScope, state.bottomFilter, state.searchQuery) {
-                    filterTimelineArticles(state.articles, activeScope, state.bottomFilter, state.searchQuery)
+                val visibleArticles = remember(
+                    state.articles,
+                    activeScope,
+                    state.bottomFilter,
+                    state.searchQuery,
+                    state.sessionReadArticleIds
+                ) {
+                    filterTimelineArticles(
+                        all = state.articles,
+                        scope = activeScope,
+                        filter = state.bottomFilter,
+                        query = state.searchQuery,
+                        sessionReadIds = state.sessionReadArticleIds
+                    )
                 }
                 val authoritativeScopeUnreadCount = remember(
                     activeScope,
@@ -393,6 +408,11 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                         onRefresh = viewModel::refreshFeeds,
                         onOpenSettings = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
                         onMarkAllRead = { viewModel.markScopeRead(activeScope, visibleArticles) },
+                        onMarkScrolledRead = viewModel::markScrolledArticlesRead,
+                        onToggleMarkReadOnScroll = {
+                            val next = !state.preferences.markReadOnScroll
+                            viewModel.updatePreference { it.copy(markReadOnScroll = next) }
+                        },
                         onToggleSearch = { viewModel.setSearchActive(!state.isSearchActive) },
                         onSearchQueryChange = viewModel::setSearchQuery,
                         onOpenArticle = { art -> viewModel.openArticle(art, activeScope) },
@@ -420,10 +440,23 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                 } ?: retainedReaderArticle
             }
             if (activeReaderRoute != null && liveOrRetainedArticle != null) {
-                val scopeArticles = remember(state.articles, activeReaderRoute.returnScope) {
-                    filterTimelineArticles(state.articles, activeReaderRoute.returnScope, FeedFilter.ALL, "")
+                val scopeArticles = remember(
+                    state.articles,
+                    activeReaderRoute.returnScope,
+                    state.bottomFilter,
+                    state.searchQuery,
+                    state.sessionReadArticleIds
+                ) {
+                    filterTimelineArticles(
+                        all = state.articles,
+                        scope = activeReaderRoute.returnScope,
+                        filter = state.bottomFilter,
+                        query = state.searchQuery,
+                        sessionReadIds = state.sessionReadArticleIds
+                    )
                 }
                 val idx = scopeArticles.indexOfFirst { it.id == liveOrRetainedArticle.id }
+                val previousArticle = if (idx > 0) scopeArticles.getOrNull(idx - 1) else null
                 val nextArticle = if (idx >= 0) scopeArticles.getOrNull(idx + 1) else null
 
                 Box(
@@ -457,8 +490,9 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                         readerFontFamily = state.activeReaderFontFamily,
                         isExtractingFullText = state.isExtractingFullText,
                         bitmapLoader = viewModel.bitmapLoader,
-                        hasNextArticle = nextArticle != null,
-                        onClose = { viewModel.openTimeline(activeReaderRoute.returnScope) },
+                        previousArticle = previousArticle,
+                        nextArticle = nextArticle,
+                        onClose = { viewModel.closeReader(activeReaderRoute.returnScope) },
                         onToggleRead = { viewModel.toggleArticleRead(liveOrRetainedArticle) },
                         onToggleStar = { viewModel.toggleArticleStar(liveOrRetainedArticle) },
                         onToggleBionicReading = viewModel::toggleBionicReading,
@@ -466,6 +500,11 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                         onSelectFont = viewModel::selectReaderFont,
                         onStepFontSize = viewModel::stepFontSize,
                         onSelectAppearance = viewModel::setAppearanceMode,
+                        onPreviousArticle = {
+                            if (previousArticle != null) {
+                                viewModel.openArticle(previousArticle, activeReaderRoute.returnScope)
+                            }
+                        },
                         onNextArticle = {
                             if (nextArticle != null) {
                                 viewModel.openArticle(nextArticle, activeReaderRoute.returnScope)
@@ -477,7 +516,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                         LeftEdgeInteractiveBackStrip(
                             progress = readerProgress,
                             springSpec = iosPushSpring,
-                            onCompletePop = { viewModel.openTimeline(activeReaderRoute.returnScope) }
+                            onCompletePop = { viewModel.closeReader(activeReaderRoute.returnScope) }
                         )
                     }
                 }
@@ -1133,6 +1172,8 @@ private fun DateGroupedTimelineScreen(
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
     onMarkAllRead: () -> Unit,
+    onMarkScrolledRead: (List<ArticleItem>) -> Unit,
+    onToggleMarkReadOnScroll: () -> Unit,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onOpenArticle: (ArticleItem) -> Unit,
@@ -1140,8 +1181,6 @@ private fun DateGroupedTimelineScreen(
     onSwipeLeft: (ArticleItem) -> Unit,
     onSelectBottomFilter: (FeedFilter) -> Unit
 ) {
-    // Only intercept back here when search bar is open; otherwise Root's PredictiveBackHandler
-    // drives 120Hz interactive parallax swipe-back!
     BackHandler(enabled = isTopActiveLayer && state.isSearchActive) {
         onToggleSearch()
     }
@@ -1171,12 +1210,80 @@ private fun DateGroupedTimelineScreen(
         }
     }
 
-    val subtitleLabel = remember(state.isSyncing, state.bottomFilter, authoritativeUnreadCount, visibleArticles.size) {
+    // Deterministic LazyColumn index -> ArticleItem mapping for Mark-as-Read on Scroll
+    val articleByLazyIndex = remember(groupedByDate) {
+        buildMap<Int, ArticleItem> {
+            var idx = 1 // 0 = "timeline-title"
+            for ((_, itemsInDate) in groupedByDate) {
+                idx++ // date header item
+                for (art in itemsInDate) {
+                    put(idx, art)
+                    idx++
+                }
+            }
+        }
+    }
+    val latestArticleByIndex by rememberUpdatedState(articleByLazyIndex)
+    val latestOnMarkScrolledRead by rememberUpdatedState(onMarkScrolledRead)
+
+    LaunchedEffect(scope, state.bottomFilter, state.preferences.markReadOnScroll, isTopActiveLayer, state.isSearchActive) {
+        if (!state.preferences.markReadOnScroll || !isTopActiveLayer || state.isSearchActive) {
+            return@LaunchedEffect
+        }
+        var prevIdx = listState.firstVisibleItemIndex
+        var prevOff = listState.firstVisibleItemScrollOffset
+        var hasScrolledDown = false
+
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
+            )
+        }.collect { (firstIdx, firstOff, firstSize) ->
+            val movedDown = firstIdx > prevIdx || (firstIdx == prevIdx && firstOff > prevOff + 16)
+            if (movedDown) {
+                hasScrolledDown = true
+            }
+            prevIdx = firstIdx
+            prevOff = firstOff
+
+            if (!hasScrolledDown) return@collect
+
+            val topRowMostlyPassed = firstSize > 0 && firstOff > (firstSize * 0.62f)
+            val cutoffExclusive = if (topRowMostlyPassed) firstIdx + 1 else firstIdx
+            if (cutoffExclusive <= 1) return@collect
+
+            val indexMap = latestArticleByIndex
+            val passedUnread = ArrayList<ArticleItem>()
+            for ((lazyIdx, art) in indexMap) {
+                if (lazyIdx < cutoffExclusive && art.isUnread) {
+                    passedUnread += art
+                }
+            }
+            if (passedUnread.isNotEmpty()) {
+                latestOnMarkScrolledRead(passedUnread)
+            }
+        }
+    }
+
+    val liveUnreadVisibleCount = remember(visibleArticles) {
+        visibleArticles.count { it.isUnread }
+    }
+    val subtitleLabel = remember(
+        state.isSyncing,
+        state.bottomFilter,
+        authoritativeUnreadCount,
+        liveUnreadVisibleCount,
+        visibleArticles.size,
+        state.preferences.markReadOnScroll
+    ) {
+        val suffix = if (state.preferences.markReadOnScroll) " · Auto-Read on Scroll" else ""
         when {
             state.isSyncing -> "Syncing..."
-            state.bottomFilter == FeedFilter.UNREAD -> "${numFmt.format(maxOf(authoritativeUnreadCount, visibleArticles.size))} Unread Items"
+            state.bottomFilter == FeedFilter.UNREAD -> "${numFmt.format(maxOf(authoritativeUnreadCount, liveUnreadVisibleCount))} Unread Items$suffix"
             state.bottomFilter == FeedFilter.STARRED -> "${numFmt.format(visibleArticles.size)} Starred Items"
-            else -> "${numFmt.format(visibleArticles.size)} Items"
+            else -> "${numFmt.format(visibleArticles.size)} Items$suffix"
         }
     }
 
@@ -1239,6 +1346,18 @@ private fun DateGroupedTimelineScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (state.preferences.markReadOnScroll) "✓ 滚动浏览自动标为已读" else "滚动浏览自动标为已读",
+                                        color = palette.primaryInk
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleMarkReadOnScroll()
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Settings", color = palette.primaryInk) },
                                 onClick = {
                                     showOverflowMenu = false
@@ -1296,7 +1415,9 @@ private fun DateGroupedTimelineScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 24.dp)
+            contentPadding = PaddingValues(
+                bottom = if (state.preferences.markReadOnScroll) 360.dp else 24.dp
+            )
         ) {
             item(key = "timeline-title") {
                 Column(
@@ -1417,7 +1538,11 @@ private fun TimelineArticleRowContent(
             .padding(start = 16.dp, end = 18.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Box(modifier = Modifier.padding(top = 18.dp)) {
+        Box(
+            modifier = Modifier
+                .padding(top = 18.dp)
+                .alpha(if (article.isUnread) 1f else 0.46f)
+        ) {
             TimelineLeftAvatar(
                 feedTitle = article.feedTitle,
                 feedIconUrl = article.feedIconUrl,
@@ -1443,19 +1568,28 @@ private fun TimelineArticleRowContent(
                         fontSize = 13.sp,
                         letterSpacing = 0.25.sp
                     ),
-                    color = palette.mutedInk,
+                    color = if (article.isUnread) palette.mutedInk else palette.mutedInk.copy(alpha = 0.62f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
+                if (article.isUnread) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.5.dp)
+                            .clip(CircleShape)
+                            .background(palette.secondaryInk)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
                 Text(
                     text = timeLabel,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = if (article.isUnread) FontWeight.Medium else FontWeight.Normal
                     ),
-                    color = if (article.isUnread) palette.secondaryInk else palette.mutedInk
+                    color = if (article.isUnread) palette.secondaryInk else palette.mutedInk.copy(alpha = 0.62f)
                 )
             }
 
@@ -1466,7 +1600,7 @@ private fun TimelineArticleRowContent(
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = if (article.isUnread) FontWeight.Medium else FontWeight.Normal
                 ),
-                color = if (article.isUnread) palette.primaryInk else palette.mutedInk,
+                color = if (article.isUnread) palette.primaryInk else palette.mutedInk.copy(alpha = 0.72f),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1476,7 +1610,7 @@ private fun TimelineArticleRowContent(
                 Text(
                     text = article.summary,
                     style = MaterialTheme.typography.bodySmall,
-                    color = palette.mutedInk,
+                    color = if (article.isUnread) palette.mutedInk else palette.mutedInk.copy(alpha = 0.58f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1489,7 +1623,8 @@ private fun filterTimelineArticles(
     all: List<ArticleItem>,
     scope: TimelineScope,
     filter: FeedFilter,
-    query: String
+    query: String,
+    sessionReadIds: Set<Long> = emptySet()
 ): List<ArticleItem> {
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now()
@@ -1507,7 +1642,7 @@ private fun filterTimelineArticles(
 
     val filtered = when (filter) {
         FeedFilter.STARRED -> scoped.filter { it.isStarred }
-        FeedFilter.UNREAD -> scoped.filter { it.isUnread }
+        FeedFilter.UNREAD -> scoped.filter { it.isUnread || it.id in sessionReadIds }
         FeedFilter.ALL -> scoped
     }
 

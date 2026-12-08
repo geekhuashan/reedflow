@@ -35,6 +35,8 @@ import app.huashan.reedflow.ui.theme.FontDownloadStatus
 import app.huashan.reedflow.ui.theme.ReaderFontChoice
 import app.huashan.reedflow.ui.theme.ReaderFontManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -71,6 +73,7 @@ data class ReedFlowUiState(
     val feeds: List<FeedSubscription> = emptyList(),
     val folderGroups: List<FolderGroup> = emptyList(),
     val expandedFolders: Set<String> = emptySet(),
+    val sessionReadArticleIds: Set<Long> = emptySet(),
     val articles: List<ArticleItem> = emptyList(),
     val totalUnreadCount: Int = 0,
     val totalStarredCount: Int = 0,
@@ -211,11 +214,13 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     private val fontManager = ReaderFontManager(application, httpClient)
     private val syncCoordinator = CloudAndLocalSyncCoordinator(database, vault, preferencesStore, httpClient, iconCacheDir)
     private val selfUpdater = AppSelfUpdater(application, httpClient)
+    private var debouncedScrollFlushJob: Job? = null
 
     private data class TransientState(
         val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
         val bottomFilter: FeedFilter = FeedFilter.UNREAD,
         val expandedFolders: Set<String> = emptySet(),
+        val sessionReadArticleIds: Set<Long> = emptySet(),
         val isSyncing: Boolean = false,
         val isDiscoveringFeed: Boolean = false,
         val discoveredCandidate: DiscoveredFeedCandidate? = null,
@@ -280,6 +285,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             feeds = feeds,
             folderGroups = groups,
             expandedFolders = tr.expandedFolders,
+            sessionReadArticleIds = tr.sessionReadArticleIds,
             articles = articles,
             totalUnreadCount = feeds.sumOf { it.unreadCount },
             totalStarredCount = articles.count { it.isStarred },
@@ -312,9 +318,11 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun navigateTo(route: ReedFlowRoute) {
-        transient.update {
-            it.copy(
+        transient.update { cur ->
+            val clearSessionRead = route == ReedFlowRoute.Subscriptions
+            cur.copy(
                 route = route,
+                sessionReadArticleIds = if (clearSessionRead) emptySet() else cur.sessionReadArticleIds,
                 isSearchActive = false,
                 searchQuery = "",
                 statusMessage = null
@@ -333,6 +341,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 route = ReedFlowRoute.Timeline(scope),
                 bottomFilter = matchingFilter,
+                sessionReadArticleIds = emptySet(),
                 isSearchActive = false,
                 searchQuery = ""
             )
@@ -353,13 +362,30 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Pops Reader back to Timeline without clearing sessionReadArticleIds or re-hydrating stale
+     * server unread lists, preserving exact scroll position and immediate read styling.
+     */
+    fun closeReader(returnScope: TimelineScope) {
+        transient.update {
+            it.copy(
+                route = ReedFlowRoute.Timeline(returnScope),
+                statusMessage = null
+            )
+        }
+    }
+
     fun openArticle(article: ArticleItem, currentScope: TimelineScope) {
-        if (article.isUnread) {
+        val shouldMarkRead = preferencesStore.state.value.markReadOnOpen
+        if (shouldMarkRead && article.isUnread) {
             database.setArticleUnread(article, unread = false)
             flushPendingAsync(article.accountId)
         }
-        transient.update {
-            it.copy(route = ReedFlowRoute.Reader(article.id, currentScope))
+        transient.update { cur ->
+            cur.copy(
+                route = ReedFlowRoute.Reader(article.id, currentScope),
+                sessionReadArticleIds = if (shouldMarkRead) cur.sessionReadArticleIds + article.id else cur.sessionReadArticleIds
+            )
         }
         if (preferencesStore.state.value.autoFullTextEnabled && article.fullContentHtml.isNullOrBlank()) {
             toggleFullText(article)
@@ -367,7 +393,12 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setBottomFilter(filter: FeedFilter) {
-        transient.update { it.copy(bottomFilter = filter) }
+        transient.update {
+            it.copy(
+                bottomFilter = filter,
+                sessionReadArticleIds = emptySet()
+            )
+        }
     }
 
     fun toggleFolderExpanded(folderTitle: String) {
@@ -404,7 +435,13 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     fun refreshFeeds() {
         if (transient.value.isSyncing) return
         viewModelScope.launch {
-            transient.update { it.copy(isSyncing = true, statusMessage = null) }
+            transient.update {
+                it.copy(
+                    isSyncing = true,
+                    sessionReadArticleIds = emptySet(),
+                    statusMessage = null
+                )
+            }
             val res = syncCoordinator.syncAllEnabledAccounts()
             transient.update {
                 it.copy(
@@ -419,8 +456,50 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleArticleRead(article: ArticleItem) {
-        database.setArticleUnread(article, unread = !article.isUnread)
+        val nextUnread = !article.isUnread
+        database.setArticleUnread(article, unread = nextUnread)
+        transient.update { cur ->
+            val nextSessionIds = if (!nextUnread) {
+                cur.sessionReadArticleIds + article.id
+            } else {
+                cur.sessionReadArticleIds - article.id
+            }
+            cur.copy(sessionReadArticleIds = nextSessionIds)
+        }
         flushPendingAsync(article.accountId)
+    }
+
+    /**
+     * Marks articles scrolled past in All Unread / Folder / Feed timelines as read without
+     * removing rows mid-scroll (preventing LazyColumn jump) and debounces cloud sync batching.
+     */
+    fun markScrolledArticlesRead(passedArticles: List<ArticleItem>) {
+        if (!preferencesStore.state.value.markReadOnScroll) return
+        val unreadOnly = passedArticles.filter { it.isUnread }
+        if (unreadOnly.isEmpty()) return
+
+        val markedIds = unreadOnly.map { it.id }.toSet()
+        transient.update { cur ->
+            cur.copy(sessionReadArticleIds = cur.sessionReadArticleIds + markedIds)
+        }
+
+        val accountIds = unreadOnly.map { it.accountId }.distinct()
+        viewModelScope.launch(Dispatchers.IO) {
+            val changed = database.markArticlesReadBatch(unreadOnly, notifyMessage = false)
+            if (changed > 0) {
+                scheduleDebouncedPendingFlush(accountIds)
+            }
+        }
+    }
+
+    private fun scheduleDebouncedPendingFlush(accountIds: List<Long>) {
+        debouncedScrollFlushJob?.cancel()
+        debouncedScrollFlushJob = viewModelScope.launch {
+            delay(650)
+            for (acctId in accountIds) {
+                runCatching { syncCoordinator.flushAccountPendingQueue(acctId) }
+            }
+        }
     }
 
     fun toggleArticleStar(article: ArticleItem) {

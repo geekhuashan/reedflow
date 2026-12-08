@@ -5,6 +5,7 @@ import app.huashan.reedflow.engine.FeedAndOpmlParser
 import app.huashan.reedflow.engine.HtmlArticleParser
 import app.huashan.reedflow.model.MinifluxAuthMode
 import app.huashan.reedflow.model.PendingSyncOperation
+import okhttp3.CacheControl
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -496,6 +497,8 @@ class MinifluxSyncClient(
     ): Request.Builder {
         val b = Request.Builder()
             .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "ReedFlow/1.0 (Android)")
             .header("Accept", "application/json")
         return when (authMode) {

@@ -125,6 +125,8 @@ data class ReaderPreferences(
     val readerFontSizeSp: Float = 20.5f,
     val bionicReadingEnabled: Boolean = false,
     val autoFullTextEnabled: Boolean = false,
+    val markReadOnOpen: Boolean = true,
+    val markReadOnScroll: Boolean = false,
     val syncChangedContent: Boolean = true,
     val useMinifluxFetchContent: Boolean = true,
     val swipeRightAction: SwipeAction = SwipeAction.TOGGLE_READ,
