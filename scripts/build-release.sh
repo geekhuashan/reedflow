@@ -16,7 +16,7 @@ mkdir -p "${KEYSTORE_DIR}" "${RELEASE_OUT_DIR}"
 chmod 700 "${ROOT_DIR}/.private" "${KEYSTORE_DIR}" "${RELEASE_OUT_DIR}"
 
 if [[ ! -f "${KEYSTORE_FILE}" || ! -f "${PROPS_FILE}" ]]; then
-  echo "Generating local Google Play Upload Key in .private/android-keystore/ ..."
+  echo "Generating local Upload Key in .private/android-keystore/ ..."
   GENERATED_SECRET="$(openssl rand -hex 24)"
   "${JAVA_HOME}/bin/keytool" -genkeypair \
     -v \
@@ -39,12 +39,22 @@ EOF
   chmod 600 "${KEYSTORE_FILE}" "${PROPS_FILE}"
 fi
 
-echo "Building signed Google Play App Bundle (.aab) and Release APK ..."
-./gradlew bundleRelease assembleRelease
+VERSION_NAME="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+VERSION_NAME="${VERSION_NAME:-1.0.0}"
 
-cp -f app/build/outputs/bundle/release/app-release.aab "${RELEASE_OUT_DIR}/reedflow-release.aab"
-cp -f app/build/outputs/apk/release/app-release.apk "${RELEASE_OUT_DIR}/reedflow-release.apk"
+echo "Building GitHub arm64-v8a OTA APK (assembleGithubRelease) & Google Play AAB (bundlePlayRelease) for v${VERSION_NAME} ..."
+./gradlew assembleGithubRelease bundlePlayRelease
+
+APK_OUT="${RELEASE_OUT_DIR}/ReedFlow-v${VERSION_NAME}-android-arm64-v8a.apk"
+SHA_OUT="${APK_OUT}.sha256"
+AAB_OUT="${RELEASE_OUT_DIR}/ReedFlow-v${VERSION_NAME}-google-play.aab"
+
+cp -f app/build/outputs/apk/github/release/app-github-release.apk "${APK_OUT}"
+cp -f app/build/outputs/bundle/playRelease/app-play-release.aab "${AAB_OUT}"
+
+(cd "${RELEASE_OUT_DIR}" && shasum -a 256 "$(basename "${APK_OUT}")" > "$(basename "${SHA_OUT}")")
 
 echo "Done:"
-echo "  AAB (Google Play): ${RELEASE_OUT_DIR}/reedflow-release.aab"
-echo "  APK (Direct Test): ${RELEASE_OUT_DIR}/reedflow-release.apk"
+echo "  GitHub arm64-v8a APK : ${APK_OUT}"
+echo "  SHA-256 Checksum     : ${SHA_OUT}"
+echo "  Google Play Bundle   : ${AAB_OUT}"

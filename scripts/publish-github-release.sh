@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT_DIR}"
+
+export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}"
+export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
+
+./scripts/build-release.sh
+
+VERSION_NAME="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+TAG="v${VERSION_NAME}"
+RELEASE_DIR="${ROOT_DIR}/.private/releases"
+APK_FILE="${RELEASE_DIR}/ReedFlow-${TAG}-android-arm64-v8a.apk"
+SHA_FILE="${APK_FILE}.sha256"
+
+"${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify "${APK_FILE}"
+
+HEAD_SHA="$(git rev-parse HEAD)"
+REMOTE_SHA="$(gh api repos/geekhuashan/reedflow/commits/main --jq '.sha')"
+if [[ "${HEAD_SHA}" != "${REMOTE_SHA}" ]]; then
+  echo "Error: local HEAD (${HEAD_SHA}) differs from origin/main (${REMOTE_SHA}). Push audited main first." >&2
+  exit 1
+fi
+
+NOTES="ReedFlow ${TAG} (arm64-v8a Android OTA Release)
+
+- Signed with persistent local Upload Key (in-place cover update supported)
+- Built-in LXGW WenKai Screen + on-demand open-source CJK fonts
+- Native Miniflux REST API v1 + Local RSS/OPML + Feedbin + Inoreader
+- SHA-256: $(awk '{print $1}' "${SHA_FILE}")"
+
+PRERELEASE_FLAG=()
+if [[ "${VERSION_NAME}" == *-* ]]; then
+  PRERELEASE_FLAG=(--prerelease)
+fi
+
+if gh release view "${TAG}" --repo geekhuashan/reedflow >/dev/null 2>&1; then
+  gh release upload "${TAG}" "${APK_FILE}" "${SHA_FILE}" --clobber --repo geekhuashan/reedflow
+else
+  gh release create "${TAG}" "${APK_FILE}" "${SHA_FILE}" \
+    --repo geekhuashan/reedflow \
+    --target "${HEAD_SHA}" \
+    --title "ReedFlow ${TAG}" \
+    --notes "${NOTES}" \
+    "${PRERELEASE_FLAG[@]}"
+fi
+
+gh release view "${TAG}" --repo geekhuashan/reedflow --json url,tagName,assets --jq '.'

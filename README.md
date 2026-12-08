@@ -45,18 +45,24 @@ export JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 export ANDROID_HOME="/opt/homebrew/share/android-commandlinetools"
 ```
 
-常用命令：
+常用命令（双渠道隔离：`github` 直装在线更新版 vs `play` Google Play 纯净商店版）：
 
 ```bash
-# 1. 运行单元测试
-./gradlew testDebugUnitTest
+# 1. 运行双渠道单元测试
+./gradlew testGithubDebugUnitTest testPlayDebugUnitTest
 
-# 2. 编译 Debug APK
-./gradlew assembleDebug
-
-# 3. 编译 Google Play 上架用签名 AAB 与 Release APK（证书保存在本地 .private/android-keystore/）
+# 2. 编译双渠道签名发布包（同时产出 arm64-v8a APK + SHA-256 + Google Play 纯净 AAB）
 ./scripts/build-release.sh
+
+# 3. 推送已审阅的 main 分支后，一键发布 GitHub Release（供手机下载与 App 内在线 OTA 更新）
+./scripts/publish-github-release.sh
 ```
+
+> **在线更新使用方法（私有仓库 `geekhuashan/reedflow`）**：
+> 1. 首次在手机浏览器登录 GitHub 打开 Release 页面下载安装 `ReedFlow-v1.0.0-android-arm64-v8a.apk`。
+> 2. 打开 App 进入 **Settings & Sync → GitHub Read-Only Token**，粘贴一枚仅对 `geekhuashan/reedflow` 开启 `Contents: Read-only` 的 GitHub Fine-Grained Token（由 Android Keystore 硬件加密保存）。
+> 3. 以后每次本机改完代码运行 `./scripts/publish-github-release.sh` 发新版本（如 `v1.0.1`），手机点 **Check Now → Update** 即可自动校验 SHA-256 并原地覆盖升级（保留全部订阅与 Miniflux 登录状态）。
+> 4. `play` 渠道（`ReedFlow-vX.Y.Z-google-play.aab`）自动剥离 `REQUEST_INSTALL_PACKAGES` 权限与自更新入口，100% 符合 Google Play 商店审核政策。
 
 ## Google Play 上架路线图
 

@@ -7,6 +7,7 @@ import android.util.LruCache
 import androidx.compose.ui.text.font.FontFamily
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.huashan.reedflow.BuildConfig
 import app.huashan.reedflow.data.CredentialVault
 import app.huashan.reedflow.data.PreferencesStore
 import app.huashan.reedflow.data.ReedFlowDatabase
@@ -22,9 +23,12 @@ import app.huashan.reedflow.model.ReaderPreferences
 import app.huashan.reedflow.model.SwipeAction
 import app.huashan.reedflow.model.SyncAccount
 import app.huashan.reedflow.model.TimelineScope
+import app.huashan.reedflow.sync.AppSelfUpdater
 import app.huashan.reedflow.sync.CloudAndLocalSyncCoordinator
+import app.huashan.reedflow.sync.GithubReleaseUpdate
 import app.huashan.reedflow.sync.MinifluxSyncClient
 import app.huashan.reedflow.sync.PeriodicFeedSyncWorker
+import app.huashan.reedflow.sync.SelfUpdateStatus
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.BuiltInWenKaiFontFamily
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
@@ -80,7 +84,10 @@ data class ReedFlowUiState(
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val statusMessage: String? = null,
-    val cacheSizeLabel: String = "0.0 MB"
+    val cacheSizeLabel: String = "0.0 MB",
+    val selfUpdateEnabled: Boolean = BuildConfig.ENABLE_SELF_UPDATE,
+    val hasGithubUpdateToken: Boolean = false,
+    val selfUpdateStatus: SelfUpdateStatus = SelfUpdateStatus.Idle
 )
 
 class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
@@ -133,6 +140,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     private val preferencesStore = PreferencesStore(application)
     private val fontManager = ReaderFontManager(application, httpClient)
     private val syncCoordinator = CloudAndLocalSyncCoordinator(database, vault, preferencesStore, httpClient)
+    private val selfUpdater = AppSelfUpdater(application, httpClient)
 
     private data class TransientState(
         val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
@@ -145,10 +153,14 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         val isExtractingFullText: Boolean = false,
         val searchQuery: String = "",
         val isSearchActive: Boolean = false,
-        val statusMessage: String? = null
+        val statusMessage: String? = null,
+        val hasGithubToken: Boolean = false,
+        val selfUpdateStatus: SelfUpdateStatus = SelfUpdateStatus.Idle
     )
 
-    private val transient = MutableStateFlow(TransientState())
+    private val transient = MutableStateFlow(
+        TransientState(hasGithubToken = vault.hasNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT))
+    )
 
     val uiState: StateFlow<ReedFlowUiState> = combine(
         database.revision,
@@ -212,7 +224,10 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             searchQuery = tr.searchQuery,
             isSearchActive = tr.isSearchActive,
             statusMessage = tr.statusMessage,
-            cacheSizeLabel = cacheMb
+            cacheSizeLabel = cacheMb,
+            selfUpdateEnabled = BuildConfig.ENABLE_SELF_UPDATE,
+            hasGithubUpdateToken = tr.hasGithubToken,
+            selfUpdateStatus = tr.selfUpdateStatus
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReedFlowUiState())
 
@@ -561,6 +576,86 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     private fun flushPendingAsync(accountId: Long) {
         viewModelScope.launch {
             runCatching { syncCoordinator.flushAccountPendingQueue(accountId) }
+        }
+    }
+
+    fun saveGithubUpdateToken(rawToken: String) {
+        vault.saveNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT, rawToken)
+        val has = vault.hasNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT)
+        transient.update {
+            it.copy(
+                hasGithubToken = has,
+                selfUpdateStatus = SelfUpdateStatus.Idle,
+                statusMessage = if (has) "GitHub 只读更新 Token 已通过 Keystore 加密保存" else "已清除 GitHub 更新 Token"
+            )
+        }
+    }
+
+    fun checkSelfUpdate() {
+        if (!BuildConfig.ENABLE_SELF_UPDATE) return
+        val curStatus = transient.value.selfUpdateStatus
+        if (curStatus is SelfUpdateStatus.Checking || curStatus is SelfUpdateStatus.Downloading) return
+
+        viewModelScope.launch {
+            transient.update { it.copy(selfUpdateStatus = SelfUpdateStatus.Checking) }
+            val token = vault.readNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT)
+            selfUpdater.checkLatestRelease(token).fold(
+                onSuccess = { release ->
+                    val nextStatus = if (release.isNewer) {
+                        SelfUpdateStatus.UpdateAvailable(release)
+                    } else {
+                        SelfUpdateStatus.UpToDate(BuildConfig.VERSION_NAME)
+                    }
+                    transient.update { it.copy(selfUpdateStatus = nextStatus) }
+                },
+                onFailure = { err ->
+                    transient.update {
+                        it.copy(selfUpdateStatus = SelfUpdateStatus.Error(err.message ?: "检查更新失败"))
+                    }
+                }
+            )
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: GithubReleaseUpdate) {
+        if (!BuildConfig.ENABLE_SELF_UPDATE) return
+        viewModelScope.launch {
+            transient.update { it.copy(selfUpdateStatus = SelfUpdateStatus.Downloading(release, 0)) }
+            val token = vault.readNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT)
+            selfUpdater.downloadAndVerifyApk(
+                release = release,
+                githubReadToken = token,
+                onProgress = { pct ->
+                    transient.update {
+                        it.copy(selfUpdateStatus = SelfUpdateStatus.Downloading(release, pct))
+                    }
+                }
+            ).fold(
+                onSuccess = { apkFile ->
+                    transient.update { it.copy(selfUpdateStatus = SelfUpdateStatus.ReadyToInstall(release, apkFile)) }
+                    val launched = selfUpdater.triggerInstallApk(apkFile)
+                    if (!launched) {
+                        transient.update {
+                            it.copy(statusMessage = "请开启“允许来自此来源的应用”后，再次点击 Install Update")
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    transient.update {
+                        it.copy(selfUpdateStatus = SelfUpdateStatus.Error(err.message ?: "下载更新失败"))
+                    }
+                }
+            )
+        }
+    }
+
+    fun installDownloadedUpdate(apkFile: File) {
+        if (!BuildConfig.ENABLE_SELF_UPDATE) return
+        val launched = selfUpdater.triggerInstallApk(apkFile)
+        if (!launched) {
+            transient.update {
+                it.copy(statusMessage = "请开启“允许来自此来源的应用”后重试")
+            }
         }
     }
 }

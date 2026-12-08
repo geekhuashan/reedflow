@@ -6,6 +6,7 @@ import app.huashan.reedflow.engine.ArticleBlock
 import app.huashan.reedflow.engine.BionicReadingFormatter
 import app.huashan.reedflow.engine.FeedAndOpmlParser
 import app.huashan.reedflow.engine.HtmlArticleParser
+import app.huashan.reedflow.sync.AppSelfUpdater
 import app.huashan.reedflow.sync.MinifluxSyncClient
 import okhttp3.OkHttpClient
 import org.json.JSONObject
@@ -203,5 +204,51 @@ class FeedFilterTest {
         assertTrue(blocks.any { it is ArticleBlock.Heading })
         assertTrue(blocks.any { it is ArticleBlock.Paragraph })
         assertTrue(blocks.any { it is ArticleBlock.PullQuote })
+    }
+
+    @Test
+    fun `self updater compares semantic versions and selects arm64-v8a release asset`() {
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta.2"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
+        assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("1.0.0", "v1.0.1"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("1.2.0", "1.10.0"))
+        assertFalse(AppSelfUpdater.isRemoteVersionNewer("1.0.2", "v1.0.1"))
+
+        val releaseJson = JSONObject(
+            """
+            {
+              "tag_name": "v1.0.1",
+              "html_url": "https://github.com/geekhuashan/reedflow/releases/tag/v1.0.1",
+              "body": "OTA update test",
+              "assets": [
+                {
+                  "name": "ReedFlow-v1.0.1-android-arm64-v8a.apk",
+                  "url": "https://api.github.com/repos/geekhuashan/reedflow/releases/assets/1001",
+                  "browser_download_url": "https://github.com/geekhuashan/reedflow/releases/download/v1.0.1/ReedFlow-v1.0.1-android-arm64-v8a.apk",
+                  "size": 9850000
+                },
+                {
+                  "name": "ReedFlow-v1.0.1-android-arm64-v8a.apk.sha256",
+                  "url": "https://api.github.com/repos/geekhuashan/reedflow/releases/assets/1002",
+                  "browser_download_url": "https://github.com/geekhuashan/reedflow/releases/download/v1.0.1/ReedFlow-v1.0.1-android-arm64-v8a.apk.sha256",
+                  "size": 106
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val parsed = AppSelfUpdater.parseReleaseJson(releaseJson, currentVersionName = "1.0.0")
+        assertTrue(parsed.isNewer)
+        assertEquals("ReedFlow-v1.0.1-android-arm64-v8a.apk", parsed.apkFileName)
+        assertEquals(
+            "https://api.github.com/repos/geekhuashan/reedflow/releases/assets/1001",
+            parsed.apkApiAssetUrl
+        )
+        assertEquals(
+            "https://api.github.com/repos/geekhuashan/reedflow/releases/assets/1002",
+            parsed.sha256ApiAssetUrl
+        )
     }
 }

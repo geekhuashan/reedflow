@@ -54,12 +54,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.huashan.reedflow.BuildConfig
 import app.huashan.reedflow.model.AccountProvider
 import app.huashan.reedflow.model.DiscoveredFeedCandidate
 import app.huashan.reedflow.model.MinifluxAuthMode
 import app.huashan.reedflow.model.ReaderPreferences
 import app.huashan.reedflow.model.SwipeAction
 import app.huashan.reedflow.model.SyncAccount
+import app.huashan.reedflow.sync.GithubReleaseUpdate
+import app.huashan.reedflow.sync.SelfUpdateStatus
+import java.io.File
 import app.huashan.reedflow.ui.RemoteBitmapLoader
 import app.huashan.reedflow.ui.components.FeedFaviconBadge
 import app.huashan.reedflow.ui.components.MonochromeRefreshGlyph
@@ -718,6 +722,9 @@ fun SettingsAndSyncScreen(
     preferences: ReaderPreferences,
     cacheSizeLabel: String,
     isSyncing: Boolean,
+    selfUpdateEnabled: Boolean,
+    hasGithubUpdateToken: Boolean,
+    selfUpdateStatus: SelfUpdateStatus,
     onBack: () -> Unit,
     onRefreshNow: () -> Unit,
     onOpenAddAccounts: () -> Unit,
@@ -725,10 +732,16 @@ fun SettingsAndSyncScreen(
     onRemoveAccount: (SyncAccount) -> Unit,
     onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
     onClearCaches: () -> Unit,
-    onOpenPrivacyAndLicenses: () -> Unit
+    onOpenPrivacyAndLicenses: () -> Unit,
+    onSaveGithubToken: (String) -> Unit,
+    onCheckSelfUpdate: () -> Unit,
+    onDownloadUpdate: (GithubReleaseUpdate) -> Unit,
+    onInstallDownloadedApk: (File) -> Unit
 ) {
     BackHandler(onBack = onBack)
     val palette = LocalReedFlowPalette.current
+    val context = LocalContext.current
+    var showTokenDialog by remember { mutableStateOf(false) }
 
     val primaryCloud = accounts.firstOrNull { it.provider != AccountProvider.LOCAL }
     val statusLine = if (isSyncing) {
@@ -932,6 +945,101 @@ fun SettingsAndSyncScreen(
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
             Spacer(modifier = Modifier.height(16.dp))
 
+            if (selfUpdateEnabled) {
+                Text("ONLINE UPDATE (GITHUB ARM64-V8A)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                Spacer(modifier = Modifier.height(8.dp))
+
+                SettingValueRow(
+                    title = "GitHub Read-Only Token (Private Repo)",
+                    valueLabel = if (hasGithubUpdateToken) "Configured (Keystore) ›" else "Set Token ›",
+                    onClick = { showTokenDialog = true }
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.selectedRowBg)
+                        .padding(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Current: v${BuildConfig.VERSION_NAME} (arm64-v8a)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.primaryInk
+                            )
+                            val sub = when (val st = selfUpdateStatus) {
+                                SelfUpdateStatus.Idle -> "Check ${BuildConfig.GITHUB_REPO} Releases"
+                                SelfUpdateStatus.Checking -> "Checking GitHub Releases…"
+                                is SelfUpdateStatus.UpToDate -> "Already on the latest release (v${st.currentVersion})"
+                                is SelfUpdateStatus.UpdateAvailable -> "New release ${st.release.tagName} available (${String.format(java.util.Locale.US, "%.1f MB", st.release.apkSizeBytes / 1048576.0)})"
+                                is SelfUpdateStatus.Downloading -> "Downloading ${st.release.tagName}… ${st.progressPercent}%"
+                                is SelfUpdateStatus.ReadyToInstall -> "SHA-256 verified · Ready to cover-install ${st.release.tagName}"
+                                is SelfUpdateStatus.Error -> st.message
+                            }
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.mutedInk
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        when (val st = selfUpdateStatus) {
+                            SelfUpdateStatus.Checking, is SelfUpdateStatus.Downloading -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = palette.primaryInk
+                                )
+                            }
+                            is SelfUpdateStatus.UpdateAvailable -> {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.buttonBg)
+                                        .clickable { onDownloadUpdate(st.release) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Update", style = MaterialTheme.typography.labelMedium, color = palette.buttonFg)
+                                }
+                            }
+                            is SelfUpdateStatus.ReadyToInstall -> {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.buttonBg)
+                                        .clickable { onInstallDownloadedApk(st.apkFile) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Install", style = MaterialTheme.typography.labelMedium, color = palette.buttonFg)
+                                }
+                            }
+                            else -> {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.elevatedBg)
+                                        .clickable(onClick = onCheckSelfUpdate)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Check Now", style = MaterialTheme.typography.labelMedium, color = palette.primaryInk)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
             Text("DATA & PRIVACY", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -948,13 +1056,77 @@ fun SettingsAndSyncScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
             Text(
-                text = "ReedFlow 1.0.0 (app.huashan.reedflow)",
+                text = "ReedFlow ${BuildConfig.VERSION_NAME} (app.huashan.reedflow)",
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.mutedInk,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
             Spacer(modifier = Modifier.height(30.dp))
         }
+    }
+
+    if (showTokenDialog) {
+        var tokenInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showTokenDialog = false },
+            containerColor = palette.readerBg,
+            title = { Text("GitHub Read-Only Token", color = palette.primaryInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "For private repo geekhuashan/reedflow: create a Fine-Grained Personal Access Token with Contents: Read-only permission. Stored encrypted via Android Keystore.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedInk
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            MonochromeInputBox(
+                                value = tokenInput,
+                                placeholder = "Paste Fine-Grained Read Token",
+                                onValueChange = { tokenInput = it }
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(palette.elevatedBg)
+                                .clickable {
+                                    val sysClip = context.getSystemService(ClipboardManager::class.java)
+                                    val pasted = sysClip?.primaryClip?.getItemAt(0)
+                                        ?.coerceToText(context)?.toString()?.trim()
+                                    if (!pasted.isNullOrEmpty()) tokenInput = pasted
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Text("Paste", fontSize = 12.sp, color = palette.primaryInk)
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                if (hasGithubUpdateToken) {
+                    TextButton(onClick = {
+                        onSaveGithubToken("")
+                        showTokenDialog = false
+                    }) {
+                        Text("Clear", color = palette.mutedInk)
+                    }
+                } else {
+                    TextButton(onClick = { showTokenDialog = false }) {
+                        Text("Cancel", color = palette.secondaryInk)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (tokenInput.isNotBlank()) onSaveGithubToken(tokenInput)
+                    showTokenDialog = false
+                }) {
+                    Text("Save", color = palette.primaryInk)
+                }
+            }
+        )
     }
 }
 

@@ -193,6 +193,9 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     preferences = state.preferences,
                     cacheSizeLabel = state.cacheSizeLabel,
                     isSyncing = state.isSyncing,
+                    selfUpdateEnabled = state.selfUpdateEnabled,
+                    hasGithubUpdateToken = state.hasGithubUpdateToken,
+                    selfUpdateStatus = state.selfUpdateStatus,
                     onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
                     onRefreshNow = viewModel::refreshFeeds,
                     onOpenAddAccounts = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts) },
@@ -200,7 +203,11 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     onRemoveAccount = viewModel::removeAccount,
                     onUpdatePreference = viewModel::updatePreference,
                     onClearCaches = viewModel::clearOfflineCaches,
-                    onOpenPrivacyAndLicenses = { viewModel.navigateTo(ReedFlowRoute.PrivacyAndLicenses) }
+                    onOpenPrivacyAndLicenses = { viewModel.navigateTo(ReedFlowRoute.PrivacyAndLicenses) },
+                    onSaveGithubToken = viewModel::saveGithubUpdateToken,
+                    onCheckSelfUpdate = viewModel::checkSelfUpdate,
+                    onDownloadUpdate = viewModel::downloadAndInstallUpdate,
+                    onInstallDownloadedApk = viewModel::installDownloadedUpdate
                 )
             }
             ReedFlowRoute.PrivacyAndLicenses -> {

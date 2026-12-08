@@ -49,6 +49,37 @@ class CredentialVault(context: Context) {
         prefs.edit().remove(entryName(accountId)).apply()
     }
 
+    fun saveNamedSecret(slotName: String, rawValue: String) {
+        val clean = rawValue.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove("slot_$slotName").apply()
+            return
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateMasterKey())
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
+        val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        prefs.edit().putString("slot_$slotName", encoded).apply()
+    }
+
+    fun readNamedSecret(slotName: String): String? {
+        val stored = prefs.getString("slot_$slotName", null) ?: return null
+        val parts = stored.split(':', limit = 2)
+        if (parts.size != 2) return null
+        return runCatching {
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateMasterKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun hasNamedSecret(slotName: String): Boolean =
+        !prefs.getString("slot_$slotName", null).isNullOrBlank()
+
     private fun entryName(accountId: Long): String = "acct_cred_$accountId"
 
     private fun getOrCreateMasterKey(): SecretKey {

@@ -25,10 +25,27 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0.0"
+        versionName = "0.1-beta"
+
+        buildConfigField("String", "GITHUB_REPO", "\"geekhuashan/reedflow\"")
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    flavorDimensions += "channel"
+    productFlavors {
+        create("github") {
+            dimension = "channel"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATE", "true")
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
+        }
+        create("play") {
+            dimension = "channel"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATE", "false")
         }
     }
 
