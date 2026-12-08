@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -29,10 +31,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -55,16 +60,14 @@ import app.huashan.reedflow.ui.accounts.PrivacyAndLicensesScreen
 import app.huashan.reedflow.ui.accounts.SettingsAndSyncScreen
 import app.huashan.reedflow.ui.components.FeedFaviconBadge
 import app.huashan.reedflow.ui.components.MonochromeBottomFilterStrip
-import app.huashan.reedflow.ui.components.MonochromeCheckCircleGlyph
+import app.huashan.reedflow.ui.components.MonochromeCenterSyncPill
 import app.huashan.reedflow.ui.components.MonochromeChevronDownGlyph
 import app.huashan.reedflow.ui.components.MonochromeChevronLeftGlyph
 import app.huashan.reedflow.ui.components.MonochromeChevronRightGlyph
+import app.huashan.reedflow.ui.components.MonochromeMoreDotsGlyph
 import app.huashan.reedflow.ui.components.MonochromePlusGlyph
-import app.huashan.reedflow.ui.components.MonochromeRefreshGlyph
-import app.huashan.reedflow.ui.components.MonochromeSearchGlyph
-import app.huashan.reedflow.ui.components.MonochromeSettingsGlyph
-import app.huashan.reedflow.ui.components.RemoteThumbnailBox
 import app.huashan.reedflow.ui.components.SwipeableTimelineRow
+import app.huashan.reedflow.ui.components.TimelineLeftAvatar
 import app.huashan.reedflow.ui.reader.ArticleReaderScreen
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
 import kotlinx.coroutines.delay
@@ -82,7 +85,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
 
     LaunchedEffect(state.statusMessage) {
         if (state.statusMessage != null) {
-            delay(3200)
+            delay(3000)
             viewModel.clearStatusMessage()
         }
     }
@@ -97,7 +100,8 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     onOpenSettings = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
                     onOpenAdd = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts) },
                     onOpenScope = viewModel::openTimeline,
-                    onToggleFolder = viewModel::toggleFolderCollapsed,
+                    onToggleFolder = viewModel::toggleFolderExpanded,
+                    onToggleAllFolders = viewModel::toggleAllFoldersExpanded,
                     onSelectBottomFilter = viewModel::setBottomFilter
                 )
             }
@@ -105,14 +109,33 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                 val visibleArticles = remember(state.articles, route.scope, state.bottomFilter, state.searchQuery) {
                     filterTimelineArticles(state.articles, route.scope, state.bottomFilter, state.searchQuery)
                 }
+                val authoritativeScopeUnreadCount = remember(
+                    route.scope,
+                    state.totalUnreadCount,
+                    state.folderGroups,
+                    state.feeds,
+                    visibleArticles
+                ) {
+                    when (val sc = route.scope) {
+                        TimelineScope.AllUnread -> state.totalUnreadCount
+                        is TimelineScope.Folder -> state.feeds
+                            .filter { it.folderTitle.equals(sc.folderName, ignoreCase = true) }
+                            .sumOf { it.unreadCount }
+                        is TimelineScope.Feed -> state.feeds
+                            .firstOrNull { it.id == sc.feedId }?.unreadCount ?: visibleArticles.count { it.isUnread }
+                        else -> visibleArticles.size
+                    }
+                }
                 DateGroupedTimelineScreen(
                     scope = route.scope,
                     visibleArticles = visibleArticles,
+                    authoritativeUnreadCount = authoritativeScopeUnreadCount,
                     state = state,
                     bitmapLoader = viewModel.bitmapLoader,
                     onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
                     onRefresh = viewModel::refreshFeeds,
-                    onMarkAllRead = { viewModel.markVisibleRead(visibleArticles) },
+                    onOpenSettings = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
+                    onMarkAllRead = { viewModel.markScopeRead(route.scope, visibleArticles) },
                     onToggleSearch = { viewModel.setSearchActive(!state.isSearchActive) },
                     onSearchQueryChange = viewModel::setSearchQuery,
                     onOpenArticle = { art -> viewModel.openArticle(art, route.scope) },
@@ -182,7 +205,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     existingAccount = state.accounts.firstOrNull { it.provider == AccountProvider.MINIFLUX },
                     preferences = state.preferences,
                     isConnecting = state.isConnectingAccount,
-                    onCancel = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts) },
+                    onCancel = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
                     onUpdatePreference = viewModel::updatePreference,
                     onTestConnection = { url, mode, user, cred ->
                         viewModel.connectMiniflux(url, mode, user, cred, testOnly = true)
@@ -196,6 +219,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                 SettingsAndSyncScreen(
                     accounts = state.accounts,
                     preferences = state.preferences,
+                    fontStatus = state.fontStatus,
                     cacheSizeLabel = state.cacheSizeLabel,
                     isSyncing = state.isSyncing,
                     selfUpdateEnabled = state.selfUpdateEnabled,
@@ -207,6 +231,10 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     onOpenConnectMiniflux = { viewModel.navigateTo(ReedFlowRoute.ConnectMiniflux) },
                     onRemoveAccount = viewModel::removeAccount,
                     onUpdatePreference = viewModel::updatePreference,
+                    onSelectFont = viewModel::selectReaderFont,
+                    onStepFontSize = viewModel::stepFontSize,
+                    onImportOpmlText = viewModel::importOpmlXml,
+                    onProvideExportOpmlText = viewModel::exportOpmlXml,
                     onClearCaches = viewModel::clearOfflineCaches,
                     onOpenPrivacyAndLicenses = { viewModel.navigateTo(ReedFlowRoute.PrivacyAndLicenses) },
                     onSaveGithubToken = viewModel::saveGithubUpdateToken,
@@ -222,17 +250,17 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
             }
         }
 
-        // Minimalist monochrome status pill banner
+        // Minimalist warm monochrome status capsule
         val msg = state.statusMessage
         if (!msg.isNullOrBlank()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 68.dp, start = 20.dp, end = 20.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .padding(bottom = 72.dp, start = 20.dp, end = 20.dp)
+                    .clip(RoundedCornerShape(999.dp))
                     .background(palette.buttonBg)
                     .clickable { viewModel.clearStatusMessage() }
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
             ) {
                 Text(
                     text = msg,
@@ -245,7 +273,12 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
 }
 
 /**
- * Stitch Screen 1: Flat matte-gray Subscriptions Directory (zero inset card wrappers).
+ * iOS Reeder 5 Screen 1 (`Reader` / Subscriptions Directory):
+ * - Top bar: `<` (Settings)  |  `[ ↻ ]` circular #E9E8E6 pill  |  `+` (Add)
+ * - Header: Bold `Reader` + `Syncing...` + centered subtle hairline
+ * - Bold `Unread` + right count
+ * - Bold `Folders` + right `⌄`, collapsible folder rows (`>` / `⌄`), circular feed favicons & #DEDDDB active highlight
+ * - Borderless centered bottom filter strip: `★   [ ● UNREAD ]   ≡`
  */
 @Composable
 private fun SubscriptionsDirectoryScreen(
@@ -256,65 +289,89 @@ private fun SubscriptionsDirectoryScreen(
     onOpenAdd: () -> Unit,
     onOpenScope: (TimelineScope) -> Unit,
     onToggleFolder: (String) -> Unit,
+    onToggleAllFolders: () -> Unit,
     onSelectBottomFilter: (FeedFilter) -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    var selectedFeedId by remember { mutableStateOf<Long?>(null) }
 
-    val syncCaption = remember(state.isSyncing, state.accounts) {
-        if (state.isSyncing) {
-            "Syncing…"
-        } else {
-            val cloud = state.accounts.firstOrNull { it.provider != AccountProvider.LOCAL }
-            if (cloud != null) "${cloud.provider.displayName} · Ready" else "Updated just now"
+    val primaryCloud = remember(state.accounts) {
+        state.accounts.firstOrNull { it.provider != AccountProvider.LOCAL }
+    }
+    val headerTitle = if (primaryCloud != null) "Reader" else "ReedFlow"
+    val syncSubtitle = when {
+        state.isSyncing -> "Syncing..."
+        primaryCloud?.username?.isNotBlank() == true -> primaryCloud.username
+        else -> ""
+    }
+
+    val smartLabel: String
+    val smartCount: Int
+    val smartScope: TimelineScope
+    when (state.bottomFilter) {
+        FeedFilter.STARRED -> {
+            smartLabel = "Starred"
+            smartCount = state.totalStarredCount
+            smartScope = TimelineScope.Starred
         }
+        FeedFilter.ALL -> {
+            smartLabel = "All Items"
+            smartCount = maxOf(state.totalUnreadCount, state.articles.size)
+            smartScope = TimelineScope.AllItems
+        }
+        FeedFilter.UNREAD -> {
+            smartLabel = "Unread"
+            smartCount = state.totalUnreadCount
+            smartScope = TimelineScope.AllUnread
+        }
+    }
+
+    val anyExpanded = remember(state.folderGroups, state.expandedFolders) {
+        state.folderGroups.any { it.title in state.expandedFolders }
     }
 
     Scaffold(
         containerColor = palette.directoryBg,
         topBar = {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.directoryBg)
                     .statusBarsPadding()
-                    .height(48.dp)
-                    .padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+                    .height(52.dp)
+                    .padding(horizontal = 12.dp)
             ) {
+                // Left: `<` opens Reeder Settings modal sheet
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onRefresh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    MonochromeRefreshGlyph(tint = palette.primaryInk, size = 19.dp)
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .align(Alignment.CenterStart)
+                        .size(40.dp)
+                        .clip(CircleShape)
                         .clickable(onClick = onOpenSettings),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromeSettingsGlyph(
-                        tint = palette.primaryInk,
-                        size = 19.dp,
-                        surfaceBg = palette.directoryBg
+                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 22.dp)
+                }
+
+                // Center: Circular #E9E8E6 sync pill
+                Box(modifier = Modifier.align(Alignment.Center)) {
+                    MonochromeCenterSyncPill(
+                        isSyncing = state.isSyncing,
+                        onClick = onRefresh
                     )
                 }
-                Spacer(modifier = Modifier.width(4.dp))
+
+                // Right: `+` opens Add Feed / Account
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .align(Alignment.CenterEnd)
+                        .size(40.dp)
+                        .clip(CircleShape)
                         .clickable(onClick = onOpenAdd),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromePlusGlyph(tint = palette.primaryInk, size = 19.dp)
+                    MonochromePlusGlyph(tint = palette.secondaryInk, size = 21.dp)
                 }
             }
         },
@@ -330,91 +387,115 @@ private fun SubscriptionsDirectoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
         ) {
             item(key = "header") {
-                Text(
-                    text = "ReedFlow",
-                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp, lineHeight = 36.sp),
-                    color = palette.primaryInk
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = syncCaption,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.mutedInk
-                )
-                Spacer(modifier = Modifier.height(20.dp))
+                Column(modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Text(
+                        text = headerTitle,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 33.sp,
+                            lineHeight = 38.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = palette.primaryInk
+                    )
+                    if (syncSubtitle.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = syncSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedInk
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 64.dp),
+                        thickness = 0.6.dp,
+                        color = palette.hairline
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
             }
 
-            // Flat Smart Views (No Card Box)
-            item(key = "smart-unread") {
-                FlatDirectoryRow(
-                    label = "Unread",
-                    count = numFmt.format(state.totalUnreadCount),
-                    isBold = true,
-                    onClick = { onOpenScope(TimelineScope.AllUnread) }
-                )
-            }
-            if (state.totalStarredCount > 0 || state.bottomFilter == FeedFilter.STARRED) {
-                item(key = "smart-starred") {
-                    FlatDirectoryRow(
-                        label = "Starred",
-                        count = numFmt.format(state.totalStarredCount),
-                        isBold = false,
-                        onClick = { onOpenScope(TimelineScope.Starred) }
+            // Bold Smart Summary Row ("Unread   9,229")
+            item(key = "smart-primary") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenScope(smartScope) }
+                        .padding(horizontal = 8.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = smartLabel,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp
+                        ),
+                        color = palette.primaryInk
+                    )
+                    Text(
+                        text = numFmt.format(smartCount),
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                        color = palette.mutedInk
                     )
                 }
             }
-            item(key = "smart-today") {
-                FlatDirectoryRow(
-                    label = "Today",
-                    count = numFmt.format(state.todayCount),
-                    isBold = false,
-                    onClick = { onOpenScope(TimelineScope.Today) }
-                )
-            }
 
+            // Bold "Folders" Header Row with Collapse/Expand All Chevron
             item(key = "folders-label") {
                 Spacer(modifier = Modifier.height(18.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleAllFolders)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "Folders",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.mutedInk
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp
+                        ),
+                        color = palette.primaryInk
                     )
-                    MonochromeChevronDownGlyph(
-                        tint = palette.mutedInk,
-                        size = 14.dp
-                    )
+                    if (anyExpanded) {
+                        MonochromeChevronDownGlyph(tint = palette.secondaryInk, size = 14.dp)
+                    } else {
+                        MonochromeChevronDownGlyph(tint = palette.mutedInk, size = 14.dp)
+                    }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
             }
 
             state.folderGroups.forEach { group ->
-                val isCollapsed = group.title in state.collapsedFolders
+                val isExpanded = group.title in state.expandedFolders
                 item(key = "folder-${group.title}") {
                     FlatFolderHeaderRow(
                         group = group,
-                        isCollapsed = isCollapsed,
+                        isExpanded = isExpanded,
                         formattedCount = numFmt.format(group.unreadCount),
                         onToggleExpand = { onToggleFolder(group.title) },
                         onOpenFolder = { onOpenScope(TimelineScope.Folder(group.title)) }
                     )
                 }
-                if (!isCollapsed) {
+                if (isExpanded) {
                     items(group.feeds, key = { "feed-${it.id}" }) { feed ->
                         FlatFeedChildRow(
                             feed = feed,
+                            isSelected = selectedFeedId == feed.id,
                             formattedCount = numFmt.format(feed.unreadCount),
                             bitmapLoader = bitmapLoader,
-                            onClick = { onOpenScope(TimelineScope.Feed(feed.id, feed.title)) }
+                            onClick = {
+                                selectedFeedId = feed.id
+                                onOpenScope(TimelineScope.Feed(feed.id, feed.title))
+                            }
                         )
                     }
                 }
@@ -428,40 +509,9 @@ private fun SubscriptionsDirectoryScreen(
 }
 
 @Composable
-private fun FlatDirectoryRow(
-    label: String,
-    count: String,
-    isBold: Boolean,
-    onClick: () -> Unit
-) {
-    val palette = LocalReedFlowPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Normal,
-            color = palette.primaryInk
-        )
-        Text(
-            text = count,
-            style = MaterialTheme.typography.labelMedium,
-            color = palette.mutedInk
-        )
-    }
-}
-
-@Composable
 private fun FlatFolderHeaderRow(
     group: FolderGroup,
-    isCollapsed: Boolean,
+    isExpanded: Boolean,
     formattedCount: String,
     onToggleExpand: () -> Unit,
     onOpenFolder: () -> Unit
@@ -470,9 +520,9 @@ private fun FlatFolderHeaderRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onOpenFolder)
-            .padding(vertical = 10.dp, horizontal = 2.dp),
+            .padding(vertical = 11.dp, horizontal = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -482,31 +532,32 @@ private fun FlatFolderHeaderRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(5.dp))
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable(onClick = onToggleExpand),
                 contentAlignment = Alignment.Center
             ) {
-                if (isCollapsed) {
-                    MonochromeChevronRightGlyph(tint = palette.secondaryInk, size = 15.dp)
-                } else {
+                if (isExpanded) {
                     MonochromeChevronDownGlyph(tint = palette.secondaryInk, size = 15.dp)
+                } else {
+                    MonochromeChevronRightGlyph(tint = palette.secondaryInk, size = 15.dp)
                 }
             }
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = group.title,
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Medium,
                 color = palette.primaryInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = formattedCount,
-            style = MaterialTheme.typography.labelMedium,
-            color = palette.mutedInk
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.5.sp),
+            color = palette.mutedInk,
+            modifier = Modifier.padding(end = 4.dp)
         )
     }
 }
@@ -514,6 +565,7 @@ private fun FlatFolderHeaderRow(
 @Composable
 private fun FlatFeedChildRow(
     feed: FeedSubscription,
+    isSelected: Boolean,
     formattedCount: String,
     bitmapLoader: RemoteBitmapLoader,
     onClick: () -> Unit
@@ -522,9 +574,11 @@ private fun FlatFeedChildRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .padding(vertical = 1.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isSelected) palette.selectedRowBg else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(start = 30.dp, end = 2.dp, top = 8.5.dp, bottom = 8.5.dp),
+            .padding(start = 34.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -536,12 +590,13 @@ private fun FlatFeedChildRow(
                 title = feed.title,
                 iconUrl = feed.iconUrl,
                 loader = bitmapLoader,
-                size = 20.dp
+                size = 24.dp,
+                circular = true
             )
-            Spacer(modifier = Modifier.width(11.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = feed.title,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.5.sp),
                 color = palette.primaryInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -549,23 +604,30 @@ private fun FlatFeedChildRow(
         }
         Text(
             text = formattedCount,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.5.sp),
             color = palette.mutedInk
         )
     }
 }
 
 /**
- * Stitch Screens 2 & 7: Flat Date-Grouped Article Timeline with 120Hz Horizontal Swipe Gesture.
+ * iOS Reeder 5 Screen 2 (`AI · 前沿` / Date-Grouped Timeline):
+ * - Top bar: `<` on left, `···` menu on right
+ * - Indented left text axis (`56.dp` start) shared by scope header, date headers, and article text
+ * - Left gutter `28.dp` rounded square thumbnail/favicon aligned beside article title
+ * - Uppercase feed source + 24-hour `HH:mm` timestamp + 18sp title + single-line summary
+ * - Bottom 5-item thumb bar: `✔` (Mark All Read) | `★  [ ● UNREAD ]  ≡` | `🔍` (Search)
  */
 @Composable
 private fun DateGroupedTimelineScreen(
     scope: TimelineScope,
     visibleArticles: List<ArticleItem>,
+    authoritativeUnreadCount: Int,
     state: ReedFlowUiState,
     bitmapLoader: RemoteBitmapLoader,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
     onMarkAllRead: () -> Unit,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -576,6 +638,8 @@ private fun DateGroupedTimelineScreen(
 ) {
     BackHandler(onBack = onBack)
     val palette = LocalReedFlowPalette.current
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
     val groupedByDate = remember(visibleArticles) {
         val zone = ZoneId.systemDefault()
@@ -589,6 +653,18 @@ private fun DateGroupedTimelineScreen(
         }
     }
 
+    val subtitleLabel = remember(state.isSyncing, state.bottomFilter, authoritativeUnreadCount, visibleArticles.size) {
+        when {
+            state.isSyncing -> "Syncing..."
+            state.bottomFilter == FeedFilter.UNREAD -> "${numFmt.format(maxOf(authoritativeUnreadCount, visibleArticles.size))} Unread Items"
+            state.bottomFilter == FeedFilter.STARRED -> "${numFmt.format(visibleArticles.size)} Starred Items"
+            else -> "${numFmt.format(visibleArticles.size)} Items"
+        }
+    }
+
+    // Shared left text column offset: 16dp outer padding + 28dp left avatar + 12dp gap = 56dp
+    val textAxisStart = 56.dp
+
     Scaffold(
         containerColor = palette.timelineBg,
         topBar = {
@@ -601,51 +677,57 @@ private fun DateGroupedTimelineScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(50.dp)
                         .padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .size(40.dp)
+                            .clip(CircleShape)
                             .clickable(onClick = onBack),
                         contentAlignment = Alignment.Center
                     ) {
-                        MonochromeChevronLeftGlyph(tint = palette.primaryInk, size = 20.dp)
+                        MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 22.dp)
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
+                    Box {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onRefresh),
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable { showOverflowMenu = true },
                             contentAlignment = Alignment.Center
                         ) {
-                            MonochromeRefreshGlyph(tint = palette.primaryInk, size = 19.dp)
+                            MonochromeMoreDotsGlyph(tint = palette.secondaryInk, size = 21.dp)
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onMarkAllRead),
-                            contentAlignment = Alignment.Center
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                            containerColor = palette.elevatedBg
                         ) {
-                            MonochromeCheckCircleGlyph(tint = palette.primaryInk, size = 20.dp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onToggleSearch),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            MonochromeSearchGlyph(tint = palette.primaryInk, size = 19.dp)
+                            DropdownMenuItem(
+                                text = { Text("Sync Now", color = palette.primaryInk) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onRefresh()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Mark All as Read", color = palette.primaryInk) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onMarkAllRead()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Settings", color = palette.primaryInk) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSettings()
+                                }
+                            )
                         }
                     }
                 }
@@ -655,7 +737,7 @@ private fun DateGroupedTimelineScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(palette.inputBg)
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
@@ -663,12 +745,12 @@ private fun DateGroupedTimelineScreen(
                             value = state.searchQuery,
                             onValueChange = onSearchQueryChange,
                             singleLine = true,
-                            textStyle = TextStyle(color = palette.primaryInk, fontSize = 15.5.sp),
+                            textStyle = TextStyle(color = palette.primaryInk, fontSize = 16.sp),
                             cursorBrush = SolidColor(palette.primaryInk),
                             modifier = Modifier.fillMaxWidth(),
                             decorationBox = { inner ->
                                 if (state.searchQuery.isEmpty()) {
-                                    Text("Search articles…", fontSize = 15.5.sp, color = palette.mutedInk)
+                                    Text("Search articles…", fontSize = 16.sp, color = palette.mutedInk)
                                 }
                                 inner()
                             }
@@ -681,7 +763,10 @@ private fun DateGroupedTimelineScreen(
             MonochromeBottomFilterStrip(
                 activeFilter = state.bottomFilter,
                 backgroundColor = palette.timelineBg,
-                onSelectFilter = onSelectBottomFilter
+                onSelectFilter = onSelectBottomFilter,
+                onMarkAllRead = onMarkAllRead,
+                onToggleSearch = onToggleSearch,
+                isSearchActive = state.isSearchActive
             )
         }
     ) { innerPadding ->
@@ -689,19 +774,30 @@ private fun DateGroupedTimelineScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 20.dp)
+            contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             item(key = "timeline-title") {
-                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+                Column(
+                    modifier = Modifier.padding(
+                        start = textAxisStart,
+                        end = 18.dp,
+                        top = 6.dp,
+                        bottom = 14.dp
+                    )
+                ) {
                     Text(
                         text = scope.title,
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 25.sp,
+                            lineHeight = 31.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
                         color = palette.primaryInk
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = if (state.isSyncing) "Syncing…" else "${visibleArticles.size} articles",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = subtitleLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.5.sp),
                         color = palette.mutedInk
                     )
                 }
@@ -716,7 +812,7 @@ private fun DateGroupedTimelineScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "All caught up",
+                            text = "No Items",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.mutedInk
                         )
@@ -725,20 +821,20 @@ private fun DateGroupedTimelineScreen(
             } else {
                 groupedByDate.forEachIndexed { groupIdx, (dateHeader, itemsInDate) ->
                     item(key = "date-$dateHeader") {
-                        if (groupIdx > 0) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                                thickness = 0.5.dp,
-                                color = palette.hairline
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
+                        Spacer(modifier = Modifier.height(if (groupIdx == 0) 6.dp else 24.dp))
                         Text(
                             text = dateHeader,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedInk,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.2.sp
+                            ),
+                            color = palette.secondaryInk,
+                            modifier = Modifier.padding(
+                                start = textAxisStart,
+                                end = 18.dp,
+                                bottom = 8.dp
+                            )
                         )
                     }
 
@@ -778,7 +874,7 @@ private fun TimelineArticleRowContent(
 ) {
     val palette = LocalReedFlowPalette.current
     val timeLabel = remember(article.publishedEpochMs) {
-        val fmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        val fmt = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
         Instant.ofEpochMilli(article.publishedEpochMs)
             .atZone(ZoneId.systemDefault())
             .format(fmt)
@@ -788,37 +884,37 @@ private fun TimelineArticleRowContent(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(start = 16.dp, end = 18.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.Top
     ) {
+        // Left gutter 28dp rounded-square thumbnail/favicon aligned beside the title row
+        Box(modifier = Modifier.padding(top = 18.dp)) {
+            TimelineLeftAvatar(
+                feedTitle = article.feedTitle,
+                feedIconUrl = article.feedIconUrl,
+                thumbnailUrl = article.thumbnailUrl,
+                loader = bitmapLoader,
+                size = 28.dp
+            )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
         Column(modifier = Modifier.weight(1f)) {
-            // Top metadata row: 18dp Favicon + Feed Title + Star/Unread + Timestamp
+            // Top metadata row: UPPERCASE Feed Title on left, 24h HH:mm on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FeedFaviconBadge(
-                    title = article.feedTitle,
-                    iconUrl = article.feedIconUrl,
-                    loader = bitmapLoader,
-                    size = 18.dp
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                if (article.isUnread) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.5.dp)
-                            .clip(CircleShape)
-                            .background(palette.primaryInk)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
                 Text(
                     text = buildString {
-                        append(article.feedTitle)
+                        append(article.feedTitle.uppercase(Locale.getDefault()))
                         if (article.isStarred) append(" · ★")
                     },
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 13.sp,
+                        letterSpacing = 0.25.sp
+                    ),
                     color = palette.mutedInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -827,44 +923,36 @@ private fun TimelineArticleRowContent(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = timeLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.mutedInk
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = if (article.isUnread) palette.secondaryInk else palette.mutedInk
                 )
             }
 
-            Spacer(modifier = Modifier.height(7.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
-            // Slender Medium 500 Title (Unread = primaryInk Medium, Read = secondaryInk Normal)
+            // Clean 18sp Article Title
             Text(
                 text = article.title,
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = if (article.isUnread) FontWeight.Medium else FontWeight.Normal
                 ),
-                color = if (article.isUnread) palette.primaryInk else palette.secondaryInk,
+                color = if (article.isUnread) palette.primaryInk else palette.mutedInk,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
 
+            // Single-line muted summary excerpt matching iOS Reeder
             if (article.summary.isNotBlank()) {
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = article.summary,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedInk,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        if (!article.thumbnailUrl.isNullOrBlank()) {
-            Spacer(modifier = Modifier.width(14.dp))
-            Box(modifier = Modifier.padding(top = 4.dp)) {
-                RemoteThumbnailBox(
-                    imageUrl = article.thumbnailUrl,
-                    loader = bitmapLoader,
-                    size = 66.dp,
-                    cornerRadius = 6.dp
                 )
             }
         }

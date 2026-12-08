@@ -42,22 +42,36 @@ data class ReedFlowPalette(
     val buttonFg: Color
 )
 
+/**
+ * Sampled directly from iOS Reeder 5 mobile light theme:
+ * - Main paper surface (Subscriptions / Timeline / Reader): #F7F6F4
+ * - Modal Settings sheet surface: #EDECEA
+ * - Capsule pill & sync button fill: #E9E8E6
+ * - Selected feed row fill: #DEDDDB
+ * - Primary & body charcoal ink: #484847 (soothing low-glare charcoal, never harsh pitch black)
+ * - Control / icon graphite ink: #6D6C6B
+ * - Secondary / metadata / count ink: #92918F
+ */
 val LightMonochromePalette = ReedFlowPalette(
     isDark = false,
-    directoryBg = Color(0xFFEBEBEB),
-    timelineBg = Color(0xFFF6F6F6),
-    readerBg = Color(0xFFFAFAFA),
-    elevatedBg = Color(0xFFE4E4E7),
-    selectedRowBg = Color(0xFFE6E6E9),
-    inputBg = Color(0xFFE8E8EB),
-    primaryInk = Color(0xFF1C1C1E),
-    bodyInk = Color(0xFF28282B),
-    secondaryInk = Color(0xFF6E6E73),
-    mutedInk = Color(0xFF8E8E93),
-    hairline = Color(0xFFDFDFE3),
-    buttonBg = Color(0xFF1F1F21),
-    buttonFg = Color(0xFFFAFAFA)
+    directoryBg = Color(0xFFF7F6F4),
+    timelineBg = Color(0xFFF7F6F4),
+    readerBg = Color(0xFFF7F6F4),
+    elevatedBg = Color(0xFFE9E8E6),
+    selectedRowBg = Color(0xFFDEDDDB),
+    inputBg = Color(0xFFE4E3E0),
+    primaryInk = Color(0xFF484847),
+    bodyInk = Color(0xFF494948),
+    secondaryInk = Color(0xFF6D6C6B),
+    mutedInk = Color(0xFF92918F),
+    hairline = Color(0xFFE5E4E1),
+    buttonBg = Color(0xFF484847),
+    buttonFg = Color(0xFFF7F6F4)
 )
+
+// Note: directoryBg is #F7F6F4 for main screens; Settings sheet uses sheetBg (#EDECEA in light)
+val ReedFlowPalette.sheetBg: Color
+    get() = if (isDark) elevatedBg else Color(0xFFEDECEA)
 
 val MatteDarkMonochromePalette = ReedFlowPalette(
     isDark = true,
@@ -102,67 +116,67 @@ val BuiltInWenKaiFontFamily = FontFamily(
 val LocalReedFlowPalette = staticCompositionLocalOf { LightMonochromePalette }
 
 private fun buildUiTypography(uiSansFamily: FontFamily): Typography = Typography(
-    // Page headers ("ReedFlow", "中文资讯"): SemiBold 600 — comfortable editorial prominence
+    // Large iOS Reeder headers ("Reader", "Settings", "AI · 前沿")
     headlineMedium = TextStyle(
         fontFamily = uiSansFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 27.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.3).sp
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.4).sp
     ),
-    // Directory smart views ("Unread", "Starred", "Today") & Folder headers ("中文资讯")
+    // Directory smart views ("Unread"), "Folders" heading & Folder rows ("AI · 前沿")
     titleLarge = TextStyle(
         fontFamily = uiSansFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 17.sp,
+        fontWeight = FontWeight.Normal,
+        fontSize = 18.sp,
         lineHeight = 24.sp,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.sp
     ),
-    // Unread timeline article titles: slender Medium 500 with generous legibility
+    // Timeline article titles (iOS Reeder proportioned 18sp clean reading weight)
     titleMedium = TextStyle(
         fontFamily = uiSansFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 17.5.sp,
-        lineHeight = 25.sp,
-        letterSpacing = 0.15.sp
+        fontWeight = FontWeight.Normal,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.sp
     ),
-    // Reader body baseline (LXGW WenKai has a smaller Kai glyph face, so 20.5sp reads comfortably)
+    // Reader body baseline (LXGW WenKai default 20.5sp)
     bodyLarge = TextStyle(
         fontFamily = BuiltInWenKaiFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 20.5.sp,
-        lineHeight = 36.sp,
-        letterSpacing = 0.25.sp
+        lineHeight = 35.sp,
+        letterSpacing = 0.2.sp
     ),
-    // Feed subscription titles & settings row titles
+    // Feed child titles, settings menu items & single-line timeline summaries
     bodyMedium = TextStyle(
         fontFamily = uiSansFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
+        fontSize = 17.sp,
         lineHeight = 23.sp
     ),
-    // Timeline 2-line summary excerpts
+    // Single-line timeline excerpt ("This is a video recording of a post I wrote...")
     bodySmall = TextStyle(
         fontFamily = uiSansFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.5.sp,
+        fontSize = 15.5.sp,
         lineHeight = 21.sp
     ),
-    // Metadata, unread badges & subtitles
+    // Subtitles, feed source ("DWARKESH.COM") & timestamps ("04:36")
     labelMedium = TextStyle(
         fontFamily = uiSansFamily,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
-        lineHeight = 19.sp,
-        letterSpacing = 0.15.sp
+        lineHeight = 18.sp,
+        letterSpacing = 0.1.sp
     ),
-    // Uppercase tracked section & date headers ("FOLDERS", "TUESDAY, DECEMBER 8, 2026")
+    // Date headers ("TUESDAY, SEPTEMBER 1, 2026") & capsule label ("UNREAD")
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.6.sp
+        letterSpacing = 0.45.sp
     )
 )
 

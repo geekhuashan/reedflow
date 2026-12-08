@@ -46,6 +46,7 @@ class CloudAndLocalSyncCoordinator(
 
     suspend fun syncAllEnabledAccounts(): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
+            database.purgeShowcaseSeedsIfCloudConnected()
             val prefs = preferencesStore.state.value
             val accounts = database.getAccounts().filter { it.isEnabled }
             var totalSyncedFeeds = 0
@@ -413,7 +414,8 @@ class CloudAndLocalSyncCoordinator(
                 title = remoteFeed.title,
                 feedUrl = remoteFeed.feedUrl,
                 siteUrl = remoteFeed.siteUrl,
-                iconUrl = remoteFeed.iconUrl
+                iconUrl = remoteFeed.iconUrl,
+                serverUnreadCount = remoteFeed.serverUnreadCount
             )
             feedIdByRemoteId[remoteFeed.remoteId] = localFeedId
         }
@@ -441,8 +443,76 @@ class CloudAndLocalSyncCoordinator(
         if (snapshot.completeUnreadSnapshot) {
             database.reconcileAuthoritativeUnreadIds(account.id, snapshot.authoritativeUnreadIds)
         }
+        database.purgeShowcaseSeedsIfCloudConnected()
         return snapshot.feeds.size
     }
+
+    /**
+     * Hydrates unread entries on demand for a specific Feed or Folder when its authoritative
+     * Miniflux `/v1/feeds/counters` unread count exceeds the globally paged window.
+     */
+    suspend fun hydrateMinifluxFeedsOnDemand(targetFeeds: List<app.huashan.reedflow.model.FeedSubscription>) =
+        withContext(Dispatchers.IO) {
+            if (targetFeeds.isEmpty()) return@withContext
+            val accountsById = database.getAccounts().associateBy { it.id }
+            val syncChanged = preferencesStore.state.value.syncChangedContent
+            for (feed in targetFeeds.take(12)) {
+                val acct = accountsById[feed.accountId] ?: continue
+                if (acct.provider != AccountProvider.MINIFLUX || !acct.isEnabled) continue
+                val cred = vault.readAccountCredential(acct.id).orEmpty()
+                if (cred.isBlank()) continue
+                runCatching {
+                    val entries = minifluxClient.fetchFeedUnreadEntries(
+                        serverUrl = acct.serverUrl,
+                        authMode = acct.authMode,
+                        username = acct.username,
+                        credentialValue = cred,
+                        feedRemoteId = feed.remoteId,
+                        limit = 200
+                    )
+                    val records = entries.map { entry ->
+                        ReedFlowDatabase.IncomingEntryRecord(
+                            remoteId = entry.remoteId,
+                            feedId = feed.id,
+                            title = entry.title,
+                            author = entry.author,
+                            articleUrl = entry.articleUrl,
+                            summary = entry.summary,
+                            contentHtml = entry.contentHtml,
+                            thumbnailUrl = entry.thumbnailUrl,
+                            publishedEpochMs = entry.publishedEpochMs,
+                            changedAt = entry.changedAt,
+                            isUnread = entry.isUnread,
+                            isStarred = entry.isStarred,
+                            authoritativeStatusFromServer = true
+                        )
+                    }
+                    database.upsertEntriesBatch(acct.id, records, syncChanged)
+                }
+            }
+        }
+
+    suspend fun markMinifluxFeedsAllReadOnServer(targetFeeds: List<app.huashan.reedflow.model.FeedSubscription>) =
+        withContext(Dispatchers.IO) {
+            if (targetFeeds.isEmpty()) return@withContext
+            val accountsById = database.getAccounts().associateBy { it.id }
+            for (feed in targetFeeds) {
+                val acct = accountsById[feed.accountId] ?: continue
+                if (acct.provider != AccountProvider.MINIFLUX || !acct.isEnabled) continue
+                val cred = vault.readAccountCredential(acct.id).orEmpty()
+                if (cred.isBlank()) continue
+                if (minifluxClient.markFeedAllReadOnServer(
+                        acct.serverUrl,
+                        acct.authMode,
+                        acct.username,
+                        cred,
+                        feed.remoteId
+                    )
+                ) {
+                    database.zeroFeedServerUnreadCount(feed.id)
+                }
+            }
+        }
 
     private fun syncFeedbinAccount(
         account: SyncAccount,

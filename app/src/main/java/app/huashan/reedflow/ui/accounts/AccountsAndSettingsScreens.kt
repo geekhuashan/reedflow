@@ -1,5 +1,6 @@
 package app.huashan.reedflow.ui.accounts
 
+import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,7 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import android.content.ClipboardManager
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.huashan.reedflow.BuildConfig
+import app.huashan.reedflow.engine.BionicReadingFormatter
 import app.huashan.reedflow.model.AccountProvider
 import app.huashan.reedflow.model.DiscoveredFeedCandidate
 import app.huashan.reedflow.model.MinifluxAuthMode
@@ -63,14 +66,807 @@ import app.huashan.reedflow.model.SwipeAction
 import app.huashan.reedflow.model.SyncAccount
 import app.huashan.reedflow.sync.GithubReleaseUpdate
 import app.huashan.reedflow.sync.SelfUpdateStatus
-import java.io.File
 import app.huashan.reedflow.ui.RemoteBitmapLoader
 import app.huashan.reedflow.ui.components.FeedFaviconBadge
 import app.huashan.reedflow.ui.components.MonochromeChevronLeftGlyph
 import app.huashan.reedflow.ui.components.MonochromeCloseGlyph
-import app.huashan.reedflow.ui.components.MonochromeRefreshGlyph
+import app.huashan.reedflow.ui.components.ReederSettingsBadgeAppearance
+import app.huashan.reedflow.ui.components.ReederSettingsBadgeBionic
+import app.huashan.reedflow.ui.components.ReederSettingsBadgeGestures
+import app.huashan.reedflow.ui.components.ReederSettingsBadgePerson
+import app.huashan.reedflow.ui.components.ReederSettingsBadgeReading
+import app.huashan.reedflow.ui.components.ReederSettingsBadgeRss
+import app.huashan.reedflow.ui.components.ReederSettingsBadgeServices
+import app.huashan.reedflow.ui.components.ReederSettingsBadgeStar
+import app.huashan.reedflow.ui.components.ReederSettingsBadgeToggle
 import app.huashan.reedflow.ui.theme.AppearanceMode
+import app.huashan.reedflow.ui.theme.FontDownloadStatus
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
+import app.huashan.reedflow.ui.theme.ReaderFontChoice
+import app.huashan.reedflow.ui.theme.sheetBg
+import java.io.File
+import java.util.Locale
+
+private enum class SettingsSubPage(val title: String) {
+    ROOT("Settings"),
+    ABOUT("About ReedFlow"),
+    GENERAL("General"),
+    APPEARANCE("Appearance"),
+    READING("Reading"),
+    BIONIC("Bionic Reading"),
+    GESTURES("Gestures"),
+    SERVICES("Services")
+}
+
+/**
+ * iOS Reeder 5 Screen 4 (`Settings` Modal Sheet):
+ * - Top black backdrop with subtle recessed stacked-card peek + #EDECEA rounded-top (18dp) modal card
+ * - Top-left `×` close button, indented bold `Settings` header aligned with menu labels
+ * - Clean monochrome icon menu (`About ReedFlow`, `General`, `Appearance`, `Reading`, `Bionic Reading`, `Gestures`, `Services`)
+ * - Bottom accounts section (`[RSS] Reader / huashan` + `[Person] Add Account...`)
+ */
+@Composable
+fun SettingsAndSyncScreen(
+    accounts: List<SyncAccount>,
+    preferences: ReaderPreferences,
+    fontStatus: FontDownloadStatus,
+    cacheSizeLabel: String,
+    isSyncing: Boolean,
+    selfUpdateEnabled: Boolean,
+    hasGithubUpdateToken: Boolean,
+    selfUpdateStatus: SelfUpdateStatus,
+    onBack: () -> Unit,
+    onRefreshNow: () -> Unit,
+    onOpenAddAccounts: () -> Unit,
+    onOpenConnectMiniflux: () -> Unit,
+    onRemoveAccount: (SyncAccount) -> Unit,
+    onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
+    onSelectFont: (ReaderFontChoice) -> Unit,
+    onStepFontSize: (Float) -> Unit,
+    onImportOpmlText: (String) -> Unit,
+    onProvideExportOpmlText: () -> String,
+    onClearCaches: () -> Unit,
+    onOpenPrivacyAndLicenses: () -> Unit,
+    onSaveGithubToken: (String) -> Unit,
+    onCheckSelfUpdate: () -> Unit,
+    onDownloadUpdate: (GithubReleaseUpdate) -> Unit,
+    onInstallDownloadedApk: (File) -> Unit
+) {
+    var subPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
+    var showTokenDialog by remember { mutableStateOf(false) }
+    var accountToManage by remember { mutableStateOf<SyncAccount?>(null) }
+
+    BackHandler {
+        if (subPage != SettingsSubPage.ROOT) {
+            subPage = SettingsSubPage.ROOT
+        } else {
+            onBack()
+        }
+    }
+
+    val palette = LocalReedFlowPalette.current
+    val context = LocalContext.current
+    val sheetSurface = palette.sheetBg
+    val badgeTint = if (palette.isDark) palette.secondaryInk else Color(0xFF787775)
+
+    val importOpmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val xml = context.contentResolver.openInputStream(uri)?.use {
+                    it.bufferedReader(Charsets.UTF_8).readText()
+                }.orEmpty()
+                if (xml.isNotBlank()) onImportOpmlText(xml)
+            }
+        }
+    }
+
+    val exportOpmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/x-opml")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val xml = onProvideExportOpmlText()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(xml.toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    // Modal sheet backdrop matching iOS Reeder's stacked card look
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        Spacer(modifier = Modifier.statusBarsPadding().height(6.dp))
+        // Subtle recessed background card peek
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .height(9.dp)
+                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                .background(if (palette.isDark) Color(0xFF28282C) else Color(0xFFCECDCB))
+        )
+
+        // Foreground #EDECEA rounded-top Settings sheet
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .background(sheetSurface)
+                .navigationBarsPadding()
+        ) {
+            // Top Sheet Bar (`×` at ROOT, `<` at sub-page)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (subPage == SettingsSubPage.ROOT) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MonochromeCloseGlyph(tint = palette.secondaryInk, size = 18.dp)
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { subPage = SettingsSubPage.ROOT }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 20.dp)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.secondaryInk
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                when (subPage) {
+                    SettingsSubPage.ROOT -> {
+                        // Indented bold "Settings" header aligned with menu labels (22 + 28 + 18 = 68dp)
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 33.sp,
+                                lineHeight = 38.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = palette.primaryInk,
+                            modifier = Modifier.padding(start = 68.dp, top = 8.dp, bottom = 22.dp)
+                        )
+
+                        ReederMenuRow(
+                            icon = { ReederSettingsBadgeStar(tint = badgeTint, cutout = sheetSurface) },
+                            label = "About ReedFlow",
+                            trailingBadge = if (selfUpdateStatus is SelfUpdateStatus.UpdateAvailable) "Update" else null,
+                            onClick = { subPage = SettingsSubPage.ABOUT }
+                        )
+                        ReederMenuRow(
+                            icon = { ReederSettingsBadgeToggle(tint = badgeTint) },
+                            label = "General",
+                            onClick = { subPage = SettingsSubPage.GENERAL }
+                        )
+                        ReederMenuRow(
+                            icon = { ReederSettingsBadgeAppearance(tint = badgeTint) },
+                            label = "Appearance",
+                            onClick = { subPage = SettingsSubPage.APPEARANCE }
+                        )
+                        ReederMenuRow(
+                            icon = { ReederSettingsBadgeReading(tint = badgeTint) },
+                            label = "Reading",
+                            onClick = { subPage = SettingsSubPage.READING }
+                        )
+                        ReederMenuRow(
+                            icon = { ReederSettingsBadgeBionic(tint = badgeTint, cutout = sheetSurface) },
+                            label = "Bionic Reading",
+                            onClick = { subPage = SettingsSubPage.BIONIC }
+                        )
+                        ReederMenuRow(
+                            icon = { ReederSettingsBadgeGestures(tint = badgeTint) },
+                            label = "Gestures",
+                            onClick = { subPage = SettingsSubPage.GESTURES }
+                        )
+                        ReederMenuRow(
+                            icon = { ReederSettingsBadgeServices(tint = badgeTint) },
+                            label = "Services",
+                            onClick = { subPage = SettingsSubPage.SERVICES }
+                        )
+
+                        Spacer(modifier = Modifier.height(32.dp))
+
+                        // Connected Cloud / Reader Accounts (`Reader / huashan`)
+                        val cloudAccounts = accounts.filter { it.provider != AccountProvider.LOCAL }
+                        if (cloudAccounts.isEmpty()) {
+                            ReederAccountRow(
+                                icon = { ReederSettingsBadgeRss(tint = badgeTint) },
+                                title = "Reader",
+                                subtitle = "On-Device Local RSS",
+                                onClick = onOpenAddAccounts
+                            )
+                        } else {
+                            cloudAccounts.forEach { acct ->
+                                val displayTitle = if (acct.provider == AccountProvider.MINIFLUX) "Reader" else acct.provider.displayName
+                                val displaySub = acct.username.ifBlank { acct.serverUrl }
+                                ReederAccountRow(
+                                    icon = { ReederSettingsBadgeRss(tint = badgeTint) },
+                                    title = displayTitle,
+                                    subtitle = displaySub,
+                                    onClick = { accountToManage = acct }
+                                )
+                            }
+                        }
+
+                        ReederMenuRow(
+                            icon = { ReederSettingsBadgePerson(tint = badgeTint) },
+                            label = "Add Account...",
+                            onClick = onOpenAddAccounts
+                        )
+
+                        Spacer(modifier = Modifier.height(36.dp))
+                    }
+
+                    SettingsSubPage.ABOUT -> {
+                        SubPageContainer(title = "About ReedFlow") {
+                            Text(
+                                text = "Version ${BuildConfig.VERSION_NAME} (arm64-v8a)",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = palette.primaryInk
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Minimalist monochrome RSS reader with native Miniflux REST API v1 & open-source LXGW WenKai typography.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.mutedInk
+                            )
+
+                            if (selfUpdateEnabled) {
+                                Spacer(modifier = Modifier.height(22.dp))
+                                Text("ONLINE UPDATE (GITHUB RELEASES)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                SettingValueRow(
+                                    title = "GitHub Read-Only Token",
+                                    valueLabel = if (hasGithubUpdateToken) "Configured (Keystore) ›" else "Set Token ›",
+                                    onClick = { showTokenDialog = true }
+                                )
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.elevatedBg)
+                                        .padding(14.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val sub = when (val st = selfUpdateStatus) {
+                                                SelfUpdateStatus.Idle -> "Check ${BuildConfig.GITHUB_REPO} Releases"
+                                                SelfUpdateStatus.Checking -> "Checking GitHub Releases…"
+                                                is SelfUpdateStatus.UpToDate -> "Up to date (v${st.currentVersion})"
+                                                is SelfUpdateStatus.UpdateAvailable -> "New ${st.release.tagName} (${String.format(Locale.US, "%.1f MB", st.release.apkSizeBytes / 1048576.0)})"
+                                                is SelfUpdateStatus.Downloading -> "Downloading ${st.release.tagName}… ${st.progressPercent}%"
+                                                is SelfUpdateStatus.ReadyToInstall -> "Verified · Ready to install ${st.release.tagName}"
+                                                is SelfUpdateStatus.Error -> st.message
+                                            }
+                                            Text(
+                                                text = sub,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = palette.primaryInk
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        when (val st = selfUpdateStatus) {
+                                            SelfUpdateStatus.Checking, is SelfUpdateStatus.Downloading -> {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 1.8.dp,
+                                                    color = palette.secondaryInk
+                                                )
+                                            }
+                                            is SelfUpdateStatus.UpdateAvailable -> {
+                                                CapsuleActionButton("Update", primary = true) {
+                                                    onDownloadUpdate(st.release)
+                                                }
+                                            }
+                                            is SelfUpdateStatus.ReadyToInstall -> {
+                                                CapsuleActionButton("Install", primary = true) {
+                                                    onInstallDownloadedApk(st.apkFile)
+                                                }
+                                            }
+                                            else -> {
+                                                CapsuleActionButton("Check Now", primary = false, onClick = onCheckSelfUpdate)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(22.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(14.dp))
+                            SettingValueRow(
+                                title = "Privacy Policy & Open Source Licenses",
+                                valueLabel = "›",
+                                onClick = onOpenPrivacyAndLicenses
+                            )
+                        }
+                    }
+
+                    SettingsSubPage.GENERAL -> {
+                        SubPageContainer(title = "General") {
+                            SettingValueRow(
+                                title = "Sync All Feeds Now",
+                                valueLabel = if (isSyncing) "Syncing…" else "Sync",
+                                onClick = onRefreshNow
+                            )
+                            val intervals = listOf(15, 30, 60, 0)
+                            SettingValueRow(
+                                title = "Background Refresh",
+                                valueLabel = if (preferences.syncIntervalMinutes == 0) "Manual only ›"
+                                else "Every ${preferences.syncIntervalMinutes} min ›",
+                                onClick = {
+                                    val idx = intervals.indexOf(preferences.syncIntervalMinutes)
+                                    val next = intervals[(idx + 1) % intervals.size]
+                                    onUpdatePreference { it.copy(syncIntervalMinutes = next) }
+                                }
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(14.dp))
+                            MonochromeToggleRow(
+                                title = "Refresh Enriched Content (changed_at)",
+                                subtitle = "Updates cached summary when Miniflux crawler fetches full text",
+                                checked = preferences.syncChangedContent,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(syncChangedContent = v) } }
+                            )
+                            MonochromeToggleRow(
+                                title = "Use Miniflux Fetch-Content on ≡ Tap",
+                                subtitle = "Calls PUT /v1/entries/{id}/fetch-content before local parser",
+                                checked = preferences.useMinifluxFetchContent,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(useMinifluxFetchContent = v) } }
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(14.dp))
+                            SettingValueRow(
+                                title = "Offline Image, Icon & Font Cache",
+                                valueLabel = "$cacheSizeLabel · Clear",
+                                onClick = onClearCaches
+                            )
+                        }
+                    }
+
+                    SettingsSubPage.APPEARANCE -> {
+                        SubPageContainer(title = "Appearance") {
+                            AppearanceMode.entries.forEach { mode ->
+                                val selected = preferences.appearanceMode == mode
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) palette.selectedRowBg else Color.Transparent)
+                                        .clickable { onUpdatePreference { it.copy(appearanceMode = mode) } }
+                                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = when (mode) {
+                                            AppearanceMode.SYSTEM -> "System"
+                                            AppearanceMode.LIGHT -> "Light (Warm Reeder Paper)"
+                                            AppearanceMode.MATTE_DARK -> "Dark (Matte Graphite)"
+                                            AppearanceMode.PURE_OLED -> "Pure OLED Black"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = palette.primaryInk
+                                    )
+                                    if (selected) {
+                                        Text("✓", style = MaterialTheme.typography.bodyMedium, color = palette.secondaryInk)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+                        }
+                    }
+
+                    SettingsSubPage.READING -> {
+                        SubPageContainer(title = "Reading") {
+                            Text("ARTICLE TYPEFACE (SIL OFL OPEN-SOURCE)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            ReaderFontChoice.entries.forEach { choice ->
+                                val selected = preferences.readerFontChoice == choice
+                                val cached = choice in fontStatus.cachedChoices
+                                val downloading = fontStatus.downloadingChoice == choice
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) palette.selectedRowBg else Color.Transparent)
+                                        .clickable { onSelectFont(choice) }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = choice.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = palette.primaryInk
+                                        )
+                                        Text(
+                                            text = choice.licenseSummary,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.mutedInk
+                                        )
+                                    }
+                                    Text(
+                                        text = when {
+                                            downloading -> "Downloading…"
+                                            selected -> "✓"
+                                            !cached -> "Download ↓"
+                                            else -> ""
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.secondaryInk
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Default Body Size", style = MaterialTheme.typography.bodyMedium, color = palette.primaryInk)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CapsuleActionButton("A-", primary = false) { onStepFontSize(-1f) }
+                                    Text(
+                                        text = String.format(Locale.US, "%.1f sp", preferences.readerFontSizeSp),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.primaryInk
+                                    )
+                                    CapsuleActionButton("A+", primary = false) { onStepFontSize(1f) }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(18.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(14.dp))
+                            MonochromeToggleRow(
+                                title = "Auto Full-Text Readability (≡)",
+                                subtitle = "Automatically extract full article body on open",
+                                checked = preferences.autoFullTextEnabled,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(autoFullTextEnabled = v) } }
+                            )
+                        }
+                    }
+
+                    SettingsSubPage.BIONIC -> {
+                        SubPageContainer(title = "Bionic Reading") {
+                            MonochromeToggleRow(
+                                title = "Enable Bionic Reading (BR)",
+                                subtitle = "Highlights word-initial fixation stems on English passages",
+                                checked = preferences.bionicReadingEnabled,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(bionicReadingEnabled = v) } }
+                            )
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.readerBg)
+                                    .padding(16.dp)
+                            ) {
+                                Text(
+                                    text = BionicReadingFormatter.format(
+                                        "Bionic Reading guides the eye over text using typographic fixation points, while leaving Chinese paragraphs calm and untouched.",
+                                        enabled = true
+                                    ),
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.5.sp, lineHeight = 30.sp),
+                                    color = palette.bodyInk
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSubPage.GESTURES -> {
+                        SubPageContainer(title = "Gestures") {
+                            SettingValueRow(
+                                title = "Swipe Right on Article",
+                                valueLabel = "${preferences.swipeRightAction.label} ›",
+                                onClick = {
+                                    val all = SwipeAction.entries
+                                    val next = all[(all.indexOf(preferences.swipeRightAction) + 1) % all.size]
+                                    onUpdatePreference { it.copy(swipeRightAction = next) }
+                                }
+                            )
+                            SettingValueRow(
+                                title = "Swipe Left on Article",
+                                valueLabel = "${preferences.swipeLeftAction.label} ›",
+                                onClick = {
+                                    val all = SwipeAction.entries
+                                    val next = all[(all.indexOf(preferences.swipeLeftAction) + 1) % all.size]
+                                    onUpdatePreference { it.copy(swipeLeftAction = next) }
+                                }
+                            )
+                        }
+                    }
+
+                    SettingsSubPage.SERVICES -> {
+                        SubPageContainer(title = "Services") {
+                            Text("OPML 2.0 PORTABILITY", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SettingValueRow(
+                                title = "Import OPML File…",
+                                valueLabel = "↑",
+                                onClick = { importOpmlLauncher.launch(arrayOf("*/*")) }
+                            )
+                            SettingValueRow(
+                                title = "Export OPML Backup…",
+                                valueLabel = "↓",
+                                onClick = { exportOpmlLauncher.launch("reedflow-subscriptions.opml") }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val targetAcct = accountToManage
+    if (targetAcct != null) {
+        AlertDialog(
+            onDismissRequest = { accountToManage = null },
+            containerColor = palette.readerBg,
+            title = { Text(targetAcct.title, color = palette.primaryInk) },
+            text = {
+                Text(
+                    text = if (targetAcct.serverUrl.isNotBlank()) {
+                        "${targetAcct.username}\n${targetAcct.serverUrl}"
+                    } else {
+                        targetAcct.username
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.secondaryInk
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    onRemoveAccount(targetAcct)
+                    accountToManage = null
+                }) {
+                    Text("Remove Account", color = palette.mutedInk)
+                }
+            },
+            confirmButton = {
+                if (targetAcct.provider == AccountProvider.MINIFLUX) {
+                    TextButton(onClick = {
+                        accountToManage = null
+                        onOpenConnectMiniflux()
+                    }) {
+                        Text("Configure", color = palette.primaryInk)
+                    }
+                } else {
+                    TextButton(onClick = { accountToManage = null }) {
+                        Text("Done", color = palette.primaryInk)
+                    }
+                }
+            }
+        )
+    }
+
+    if (showTokenDialog) {
+        var tokenInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showTokenDialog = false },
+            containerColor = palette.readerBg,
+            title = { Text("GitHub Read-Only Token", color = palette.primaryInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "For private repo geekhuashan/reedflow: create a Fine-Grained Personal Access Token with Contents: Read-only permission. Encrypted via Android Keystore.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedInk
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            MonochromeInputBox(
+                                value = tokenInput,
+                                placeholder = "Paste Fine-Grained Read Token",
+                                onValueChange = { tokenInput = it }
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        CapsuleActionButton("Paste", primary = false) {
+                            val sysClip = context.getSystemService(ClipboardManager::class.java)
+                            val pasted = sysClip?.primaryClip?.getItemAt(0)
+                                ?.coerceToText(context)?.toString()?.trim()
+                            if (!pasted.isNullOrEmpty()) tokenInput = pasted
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                if (hasGithubUpdateToken) {
+                    TextButton(onClick = {
+                        onSaveGithubToken("")
+                        showTokenDialog = false
+                    }) {
+                        Text("Clear", color = palette.mutedInk)
+                    }
+                } else {
+                    TextButton(onClick = { showTokenDialog = false }) {
+                        Text("Cancel", color = palette.secondaryInk)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (tokenInput.isNotBlank()) onSaveGithubToken(tokenInput)
+                    showTokenDialog = false
+                }) {
+                    Text("Save", color = palette.primaryInk)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReederMenuRow(
+    icon: @Composable () -> Unit,
+    label: String,
+    trailingBadge: String? = null,
+    onClick: () -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.width(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            icon()
+        }
+        Spacer(modifier = Modifier.width(18.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+            color = palette.primaryInk,
+            modifier = Modifier.weight(1f)
+        )
+        if (!trailingBadge.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.buttonBg)
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = trailingBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.buttonFg
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReederAccountRow(
+    icon: @Composable () -> Unit,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.width(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            icon()
+        }
+        Spacer(modifier = Modifier.width(18.dp))
+        Column {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                color = palette.primaryInk
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 16.sp),
+                    color = palette.mutedInk
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubPageContainer(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    Column(modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium,
+            color = palette.primaryInk
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        content()
+        Spacer(modifier = Modifier.height(28.dp))
+    }
+}
+
+@Composable
+private fun CapsuleActionButton(
+    label: String,
+    primary: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (primary) palette.buttonBg else palette.selectedRowBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = if (primary) palette.buttonFg else palette.primaryInk
+        )
+    }
+}
 
 @Composable
 fun AddAndAccountsScreen(
@@ -129,36 +925,35 @@ fun AddAndAccountsScreen(
     }
 
     Scaffold(
-        containerColor = palette.timelineBg,
+        containerColor = palette.sheetBg,
         topBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.timelineBg)
+                    .background(palette.sheetBg)
                     .statusBarsPadding()
-                    .height(48.dp)
-                    .padding(horizontal = 16.dp),
+                    .height(50.dp)
+                    .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(40.dp)
+                        .clip(CircleShape)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromeChevronLeftGlyph(tint = palette.primaryInk, size = 20.dp)
+                    MonochromeCloseGlyph(tint = palette.secondaryInk, size = 18.dp)
                 }
                 Text(
                     text = "Done",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = palette.primaryInk,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onBack)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }
@@ -168,7 +963,7 @@ fun AddAndAccountsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 22.dp)
                 .navigationBarsPadding()
         ) {
             Text(
@@ -176,22 +971,21 @@ fun AddAndAccountsScreen(
                 style = MaterialTheme.typography.headlineMedium,
                 color = palette.primaryInk
             )
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Local feeds, OPML, or cloud sync",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "Subscribe to RSS/Atom/JSON Feed or connect cloud sync",
+                style = MaterialTheme.typography.bodySmall,
                 color = palette.mutedInk
             )
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Smart RSS / URL Discovery Input
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(palette.inputBg)
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BasicTextField(
@@ -200,7 +994,7 @@ fun AddAndAccountsScreen(
                     singleLine = true,
                     textStyle = TextStyle(
                         color = palette.primaryInk,
-                        fontSize = 15.5.sp
+                        fontSize = 16.sp
                     ),
                     cursorBrush = SolidColor(palette.primaryInk),
                     keyboardOptions = KeyboardOptions(
@@ -215,7 +1009,7 @@ fun AddAndAccountsScreen(
                         if (urlInput.isEmpty()) {
                             Text(
                                 text = "https://sspai.com/feed or site URL",
-                                fontSize = 15.5.sp,
+                                fontSize = 16.sp,
                                 color = palette.mutedInk
                             )
                         }
@@ -226,15 +1020,15 @@ fun AddAndAccountsScreen(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 1.6.dp,
-                        color = palette.primaryInk
+                        color = palette.secondaryInk
                     )
                 } else if (urlInput.isNotBlank()) {
                     Text(
                         text = "Discover",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.primaryInk,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(999.dp))
                             .clickable { onDiscoverUrl(urlInput) }
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
@@ -247,18 +1041,18 @@ fun AddAndAccountsScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        MonochromeCloseGlyph(tint = palette.mutedInk, size = 15.dp)
+                        MonochromeCloseGlyph(tint = palette.mutedInk, size = 14.dp)
                     }
                 }
             }
 
             if (discoveredCandidate != null) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.selectedRowBg)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.elevatedBg)
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -266,13 +1060,14 @@ fun AddAndAccountsScreen(
                             title = discoveredCandidate.title,
                             iconUrl = discoveredCandidate.iconUrl,
                             loader = bitmapLoader,
-                            size = 20.dp
+                            size = 24.dp,
+                            circular = true
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = discoveredCandidate.title,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = palette.primaryInk
                             )
                             Text(
@@ -296,54 +1091,34 @@ fun AddAndAccountsScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = palette.secondaryInk,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(6.dp))
                                 .clickable { showFolderDialog = true }
                                 .padding(vertical = 4.dp)
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(palette.buttonBg)
-                                .clickable { onSubscribe(discoveredCandidate, selectedFolder) }
-                                .padding(horizontal = 16.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = "Subscribe",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.buttonFg
-                            )
+                        CapsuleActionButton("Subscribe", primary = true) {
+                            onSubscribe(discoveredCandidate, selectedFolder)
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(26.dp))
+            Spacer(modifier = Modifier.height(28.dp))
             Text(
-                text = "CLOUD & LOCAL ACCOUNTS",
+                text = "CLOUD & SELF-HOSTED SERVICES",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.mutedInk
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 1. On-Device Local RSS
-            AccountProviderRow(
-                title = "On-Device Local RSS",
-                subtitle = "Offline SQLite storage & direct RSS/Atom/JSON",
-                badgeText = "Active · $localFeedCount feeds",
-                onClick = {}
-            )
-
-            // 2. Miniflux (First-Class Self-Hosted Docker REST API v1)
             val minifluxAcct = accounts.firstOrNull { it.provider == AccountProvider.MINIFLUX }
             AccountProviderRow(
                 title = "Miniflux",
-                subtitle = minifluxAcct?.let { "${it.serverUrl} · Native REST API v1" }
-                    ?: "Native REST API v1 · API Token or Password",
+                subtitle = minifluxAcct?.let { "${it.username} · ${it.serverUrl}" }
+                    ?: "Self-Hosted Docker · Native REST API v1",
                 badgeText = if (minifluxAcct != null) "Synced ›" else "Connect ›",
                 onClick = onOpenConnectMiniflux
             )
 
-            // 3. Feedbin
             val feedbinAcct = accounts.firstOrNull { it.provider == AccountProvider.FEEDBIN }
             AccountProviderRow(
                 title = "Feedbin",
@@ -352,7 +1127,6 @@ fun AddAndAccountsScreen(
                 onClick = { activeCloudDialog = AccountProvider.FEEDBIN }
             )
 
-            // 4. Inoreader
             val inoreaderAcct = accounts.firstOrNull { it.provider == AccountProvider.INOREADER }
             AccountProviderRow(
                 title = "Inoreader",
@@ -361,7 +1135,14 @@ fun AddAndAccountsScreen(
                 onClick = { activeCloudDialog = AccountProvider.INOREADER }
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
+            AccountProviderRow(
+                title = "On-Device Local RSS",
+                subtitle = "Offline SQLite storage ($localFeedCount local feeds)",
+                badgeText = "Local",
+                onClick = {}
+            )
+
+            Spacer(modifier = Modifier.height(20.dp))
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
             Spacer(modifier = Modifier.height(18.dp))
 
@@ -403,12 +1184,12 @@ fun AddAndAccountsScreen(
                             color = palette.primaryInk,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(6.dp))
                                 .clickable {
                                     selectedFolder = folder
                                     showFolderDialog = false
                                 }
-                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                                .padding(vertical = 7.dp, horizontal = 6.dp)
                         )
                     }
                     MonochromeInputBox(
@@ -472,38 +1253,39 @@ fun ConnectMinifluxScreen(
     var secretVisible by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
-        containerColor = palette.timelineBg,
+        containerColor = palette.sheetBg,
         topBar = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.timelineBg)
+                    .background(palette.sheetBg)
                     .statusBarsPadding()
-                    .height(48.dp)
-                    .padding(horizontal = 16.dp),
+                    .height(50.dp)
+                    .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "‹ Cancel",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.secondaryInk,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onCancel)
                         .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
+                ) {
+                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 20.dp)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = palette.secondaryInk)
+                }
                 Text(
                     text = "Test",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = palette.primaryInk,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable(enabled = !isConnecting) {
                             onTestConnection(serverUrl, authMode, username, secretInput)
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
         },
@@ -511,15 +1293,15 @@ fun ConnectMinifluxScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.timelineBg)
+                    .background(palette.sheetBg)
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .padding(horizontal = 22.dp, vertical = 14.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(999.dp))
                         .background(palette.buttonBg)
                         .clickable(enabled = !isConnecting) {
                             onVerifyAndSync(serverUrl, authMode, username, secretInput)
@@ -535,8 +1317,7 @@ fun ConnectMinifluxScreen(
                     } else {
                         Text(
                             text = "Verify & Start Sync",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = palette.buttonFg
                         )
                     }
@@ -549,48 +1330,47 @@ fun ConnectMinifluxScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 22.dp)
         ) {
             Text(
                 text = "Connect Miniflux",
                 style = MaterialTheme.typography.headlineMedium,
                 color = palette.primaryInk
             )
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Native Miniflux REST API v1 (/v1/entries)",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "Native Miniflux REST API v1 (/v1/entries & /v1/feeds/counters)",
+                style = MaterialTheme.typography.bodySmall,
                 color = palette.mutedInk
             )
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Two-segment authentication mode switcher
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(999.dp))
                     .background(palette.inputBg)
                     .padding(3.dp)
             ) {
                 listOf(
-                    MinifluxAuthMode.API_TOKEN to "API Token (Recommended)",
+                    MinifluxAuthMode.API_TOKEN to "API Token",
                     MinifluxAuthMode.BASIC_CREDENTIAL to "Username & Password"
                 ).forEach { (mode, label) ->
                     val selected = authMode == mode
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(if (selected) palette.readerBg else androidx.compose.ui.graphics.Color.Transparent)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) palette.readerBg else Color.Transparent)
                             .clickable { authMode = mode }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) palette.primaryInk else palette.secondaryInk
                         )
                     }
@@ -629,9 +1409,9 @@ fun ConnectMinifluxScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(palette.inputBg)
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BasicTextField(
@@ -643,14 +1423,14 @@ fun ConnectMinifluxScreen(
                     } else {
                         PasswordVisualTransformation()
                     },
-                    textStyle = TextStyle(color = palette.primaryInk, fontSize = 14.sp),
+                    textStyle = TextStyle(color = palette.primaryInk, fontSize = 16.sp),
                     cursorBrush = SolidColor(palette.primaryInk),
                     modifier = Modifier.weight(1f),
                     decorationBox = { inner ->
                         if (secretInput.isEmpty()) {
                             Text(
-                                text = "••••••••••••••••••••••••",
-                                fontSize = 14.sp,
+                                text = if (existingAccount != null) "(Saved in Keystore · enter to replace)" else "••••••••••••••••••••",
+                                fontSize = 15.sp,
                                 color = palette.mutedInk
                             )
                         }
@@ -663,39 +1443,21 @@ fun ConnectMinifluxScreen(
                     color = palette.secondaryInk,
                     modifier = Modifier
                         .clickable { secretVisible = !secretVisible }
-                        .padding(horizontal = 6.dp)
+                        .padding(horizontal = 8.dp)
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(palette.elevatedBg)
-                        .clickable {
-                            val sysClip = context.getSystemService(ClipboardManager::class.java)
-                            val pasted = sysClip?.primaryClip?.getItemAt(0)
-                                ?.coerceToText(context)?.toString()?.trim()
-                            if (!pasted.isNullOrEmpty()) {
-                                secretInput = pasted
-                            }
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text("Paste", fontSize = 11.5.sp, color = palette.primaryInk)
+                CapsuleActionButton("Paste", primary = false) {
+                    val sysClip = context.getSystemService(ClipboardManager::class.java)
+                    val pasted = sysClip?.primaryClip?.getItemAt(0)
+                        ?.coerceToText(context)?.toString()?.trim()
+                    if (!pasted.isNullOrEmpty()) {
+                        secretInput = pasted
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Generate an API key in Miniflux → Settings → API Keys. Credentials are encrypted on-device via Android Keystore.",
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.mutedInk
-            )
-
             Spacer(modifier = Modifier.height(22.dp))
             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Text("MINIFLUX SYNC OPTIONS", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             MonochromeToggleRow(
                 title = "Sync Server-Fetched Full Content (changed_at)",
@@ -706,7 +1468,7 @@ fun ConnectMinifluxScreen(
                 }
             )
             MonochromeToggleRow(
-                title = "Use Miniflux Fetch-Content on ☰ Tap",
+                title = "Use Miniflux Fetch-Content on ≡ Tap",
                 subtitle = "Calls PUT /v1/entries/{id}/fetch-content before local parser",
                 checked = preferences.useMinifluxFetchContent,
                 onCheckedChange = { enabled ->
@@ -715,420 +1477,6 @@ fun ConnectMinifluxScreen(
             )
             Spacer(modifier = Modifier.height(24.dp))
         }
-    }
-}
-
-@Composable
-fun SettingsAndSyncScreen(
-    accounts: List<SyncAccount>,
-    preferences: ReaderPreferences,
-    cacheSizeLabel: String,
-    isSyncing: Boolean,
-    selfUpdateEnabled: Boolean,
-    hasGithubUpdateToken: Boolean,
-    selfUpdateStatus: SelfUpdateStatus,
-    onBack: () -> Unit,
-    onRefreshNow: () -> Unit,
-    onOpenAddAccounts: () -> Unit,
-    onOpenConnectMiniflux: () -> Unit,
-    onRemoveAccount: (SyncAccount) -> Unit,
-    onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
-    onClearCaches: () -> Unit,
-    onOpenPrivacyAndLicenses: () -> Unit,
-    onSaveGithubToken: (String) -> Unit,
-    onCheckSelfUpdate: () -> Unit,
-    onDownloadUpdate: (GithubReleaseUpdate) -> Unit,
-    onInstallDownloadedApk: (File) -> Unit
-) {
-    BackHandler(onBack = onBack)
-    val palette = LocalReedFlowPalette.current
-    val context = LocalContext.current
-    var showTokenDialog by remember { mutableStateOf(false) }
-
-    val primaryCloud = accounts.firstOrNull { it.provider != AccountProvider.LOCAL }
-    val statusLine = if (isSyncing) {
-        "Syncing feeds…"
-    } else if (primaryCloud != null) {
-        "${primaryCloud.title} · Synced"
-    } else {
-        "On-Device Local RSS · Ready"
-    }
-
-    Scaffold(
-        containerColor = palette.timelineBg,
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.timelineBg)
-                    .statusBarsPadding()
-                    .height(48.dp)
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center
-                ) {
-                    MonochromeChevronLeftGlyph(tint = palette.primaryInk, size = 20.dp)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onRefreshNow),
-                    contentAlignment = Alignment.Center
-                ) {
-                    MonochromeRefreshGlyph(tint = palette.primaryInk, size = 19.dp)
-                }
-            }
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding()
-        ) {
-            Text(
-                text = "Settings & Sync",
-                style = MaterialTheme.typography.headlineMedium,
-                color = palette.primaryInk
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = statusLine,
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.mutedInk
-            )
-
-            Spacer(modifier = Modifier.height(22.dp))
-            Text("CONNECTED ACCOUNTS", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
-            Spacer(modifier = Modifier.height(8.dp))
-
-            accounts.forEach { acct ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (acct.provider != AccountProvider.LOCAL) palette.selectedRowBg else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable {
-                            if (acct.provider == AccountProvider.MINIFLUX) onOpenConnectMiniflux()
-                            else onOpenAddAccounts()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 11.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(acct.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = palette.primaryInk)
-                        Text(
-                            text = if (acct.serverUrl.isNotBlank()) acct.serverUrl else "Local storage · OPML portable",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.mutedInk
-                        )
-                    }
-                    if (acct.provider != AccountProvider.LOCAL) {
-                        Text(
-                            text = "Remove",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.secondaryInk,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { onRemoveAccount(acct) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    } else {
-                        Text("Ready", style = MaterialTheme.typography.labelMedium, color = palette.mutedInk)
-                    }
-                }
-            }
-
-            AccountProviderRow(
-                title = "Add Miniflux / Feedbin / Inoreader",
-                subtitle = "Connect self-hosted Docker or cloud sync",
-                badgeText = "Add ›",
-                onClick = onOpenAddAccounts
-            )
-
-            val intervals = listOf(15, 30, 60, 0)
-            SettingValueRow(
-                title = "Background Refresh",
-                valueLabel = if (preferences.syncIntervalMinutes == 0) "Manual only ›"
-                else "Every ${preferences.syncIntervalMinutes} minutes ›",
-                onClick = {
-                    val idx = intervals.indexOf(preferences.syncIntervalMinutes)
-                    val next = intervals[(idx + 1) % intervals.size]
-                    onUpdatePreference { it.copy(syncIntervalMinutes = next) }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Text("GESTURES & READER", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
-            Spacer(modifier = Modifier.height(8.dp))
-
-            SettingValueRow(
-                title = "Swipe Right on Article",
-                valueLabel = "${preferences.swipeRightAction.label} ›",
-                onClick = {
-                    val all = SwipeAction.entries
-                    val next = all[(all.indexOf(preferences.swipeRightAction) + 1) % all.size]
-                    onUpdatePreference { it.copy(swipeRightAction = next) }
-                }
-            )
-            SettingValueRow(
-                title = "Swipe Left on Article",
-                valueLabel = "${preferences.swipeLeftAction.label} ›",
-                onClick = {
-                    val all = SwipeAction.entries
-                    val next = all[(all.indexOf(preferences.swipeLeftAction) + 1) % all.size]
-                    onUpdatePreference { it.copy(swipeLeftAction = next) }
-                }
-            )
-
-            MonochromeToggleRow(
-                title = "Bionic Reading (BR) for English",
-                subtitle = null,
-                checked = preferences.bionicReadingEnabled,
-                onCheckedChange = { v -> onUpdatePreference { it.copy(bionicReadingEnabled = v) } }
-            )
-            MonochromeToggleRow(
-                title = "Auto Full-Text Readability (☰)",
-                subtitle = null,
-                checked = preferences.autoFullTextEnabled,
-                onCheckedChange = { v -> onUpdatePreference { it.copy(autoFullTextEnabled = v) } }
-            )
-            MonochromeToggleRow(
-                title = "Refresh Updated Entry Content (changed_at)",
-                subtitle = null,
-                checked = preferences.syncChangedContent,
-                onCheckedChange = { v -> onUpdatePreference { it.copy(syncChangedContent = v) } }
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Appearance", style = MaterialTheme.typography.bodyMedium, color = palette.primaryInk)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    AppearanceMode.entries.forEach { mode ->
-                        val active = preferences.appearanceMode == mode
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(if (active) palette.elevatedBg else androidx.compose.ui.graphics.Color.Transparent)
-                                .clickable { onUpdatePreference { it.copy(appearanceMode = mode) } }
-                                .padding(horizontal = 7.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = mode.label,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                color = if (active) palette.primaryInk else palette.mutedInk
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-            Spacer(modifier = Modifier.height(16.dp))
-
-            if (selfUpdateEnabled) {
-                Text("ONLINE UPDATE (GITHUB ARM64-V8A)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
-                Spacer(modifier = Modifier.height(8.dp))
-
-                SettingValueRow(
-                    title = "GitHub Read-Only Token (Private Repo)",
-                    valueLabel = if (hasGithubUpdateToken) "Configured (Keystore) ›" else "Set Token ›",
-                    onClick = { showTokenDialog = true }
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.selectedRowBg)
-                        .padding(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Current: v${BuildConfig.VERSION_NAME} (arm64-v8a)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.primaryInk
-                            )
-                            val sub = when (val st = selfUpdateStatus) {
-                                SelfUpdateStatus.Idle -> "Check ${BuildConfig.GITHUB_REPO} Releases"
-                                SelfUpdateStatus.Checking -> "Checking GitHub Releases…"
-                                is SelfUpdateStatus.UpToDate -> "Already on the latest release (v${st.currentVersion})"
-                                is SelfUpdateStatus.UpdateAvailable -> "New release ${st.release.tagName} available (${String.format(java.util.Locale.US, "%.1f MB", st.release.apkSizeBytes / 1048576.0)})"
-                                is SelfUpdateStatus.Downloading -> "Downloading ${st.release.tagName}… ${st.progressPercent}%"
-                                is SelfUpdateStatus.ReadyToInstall -> "SHA-256 verified · Ready to cover-install ${st.release.tagName}"
-                                is SelfUpdateStatus.Error -> st.message
-                            }
-                            Text(
-                                text = sub,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.mutedInk
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        when (val st = selfUpdateStatus) {
-                            SelfUpdateStatus.Checking, is SelfUpdateStatus.Downloading -> {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 1.8.dp,
-                                    color = palette.primaryInk
-                                )
-                            }
-                            is SelfUpdateStatus.UpdateAvailable -> {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(palette.buttonBg)
-                                        .clickable { onDownloadUpdate(st.release) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Update", style = MaterialTheme.typography.labelMedium, color = palette.buttonFg)
-                                }
-                            }
-                            is SelfUpdateStatus.ReadyToInstall -> {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(palette.buttonBg)
-                                        .clickable { onInstallDownloadedApk(st.apkFile) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Install", style = MaterialTheme.typography.labelMedium, color = palette.buttonFg)
-                                }
-                            }
-                            else -> {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(palette.elevatedBg)
-                                        .clickable(onClick = onCheckSelfUpdate)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Check Now", style = MaterialTheme.typography.labelMedium, color = palette.primaryInk)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
-            Text("DATA & PRIVACY", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
-            Spacer(modifier = Modifier.height(8.dp))
-
-            SettingValueRow(
-                title = "Offline Article, Font & Image Cache",
-                valueLabel = "$cacheSizeLabel · Clear",
-                onClick = onClearCaches
-            )
-            SettingValueRow(
-                title = "Privacy Policy & Open Source Licenses",
-                valueLabel = "›",
-                onClick = onOpenPrivacyAndLicenses
-            )
-
-            Spacer(modifier = Modifier.height(22.dp))
-            Text(
-                text = "ReedFlow ${BuildConfig.VERSION_NAME} (app.huashan.reedflow)",
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.mutedInk,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
-            Spacer(modifier = Modifier.height(30.dp))
-        }
-    }
-
-    if (showTokenDialog) {
-        var tokenInput by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showTokenDialog = false },
-            containerColor = palette.readerBg,
-            title = { Text("GitHub Read-Only Token", color = palette.primaryInk) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "For private repo geekhuashan/reedflow: create a Fine-Grained Personal Access Token with Contents: Read-only permission. Stored encrypted via Android Keystore.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.mutedInk
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            MonochromeInputBox(
-                                value = tokenInput,
-                                placeholder = "Paste Fine-Grained Read Token",
-                                onValueChange = { tokenInput = it }
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(palette.elevatedBg)
-                                .clickable {
-                                    val sysClip = context.getSystemService(ClipboardManager::class.java)
-                                    val pasted = sysClip?.primaryClip?.getItemAt(0)
-                                        ?.coerceToText(context)?.toString()?.trim()
-                                    if (!pasted.isNullOrEmpty()) tokenInput = pasted
-                                }
-                                .padding(horizontal = 10.dp, vertical = 10.dp)
-                        ) {
-                            Text("Paste", fontSize = 12.sp, color = palette.primaryInk)
-                        }
-                    }
-                }
-            },
-            dismissButton = {
-                if (hasGithubUpdateToken) {
-                    TextButton(onClick = {
-                        onSaveGithubToken("")
-                        showTokenDialog = false
-                    }) {
-                        Text("Clear", color = palette.mutedInk)
-                    }
-                } else {
-                    TextButton(onClick = { showTokenDialog = false }) {
-                        Text("Cancel", color = palette.secondaryInk)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (tokenInput.isNotBlank()) onSaveGithubToken(tokenInput)
-                    showTokenDialog = false
-                }) {
-                    Text("Save", color = palette.primaryInk)
-                }
-            }
-        )
     }
 }
 
@@ -1152,19 +1500,21 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
                     .fillMaxWidth()
                     .background(palette.readerBg)
                     .statusBarsPadding()
-                    .height(48.dp)
-                    .padding(horizontal = 16.dp),
+                    .height(50.dp)
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "‹ Back",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.primaryInk,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onBack)
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                )
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 20.dp)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Back", style = MaterialTheme.typography.bodyMedium, color = palette.secondaryInk)
+                }
             }
         }
     ) { innerPadding ->
@@ -1173,7 +1523,7 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .padding(horizontal = 22.dp, vertical = 12.dp)
                 .navigationBarsPadding()
         ) {
             Text(
@@ -1188,7 +1538,7 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
                     "• Local Subscriptions & Cache: Stored exclusively on your device in SQLite.\n" +
                     "• Optional Self-Hosted / Cloud Sync: When you connect a Miniflux, Feedbin, or Inoreader account, your credentials are encrypted locally using hardware-backed Android Keystore (AES-256-GCM) and transmitted solely over HTTPS directly to the server you configure.\n" +
                     "• Optional On-Demand Open-Source Fonts: Downloaded directly from official open-source font repositories only when explicitly tapped by you.",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = palette.bodyInk
             )
 
@@ -1198,7 +1548,7 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
 
             Text(
                 text = "2. Open-Source Typefaces & Libraries",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = palette.primaryInk
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -1207,7 +1557,7 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
                     "• LXGW Neo XiHei (Optional On-Demand) — Copyright © LXGW, SIL Open Font License 1.1.\n" +
                     "• Noto Serif SC / Source Han Serif (Optional On-Demand) — Copyright © Adobe & Google, SIL Open Font License 1.1.\n" +
                     "• AndroidX Jetpack Compose, Lifecycle, WorkManager & OkHttp — Apache License 2.0.",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = palette.secondaryInk
             )
 
@@ -1215,16 +1565,16 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(palette.timelineBg)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.elevatedBg)
                     .padding(12.dp)
             ) {
                 Text(
                     text = oflText,
                     style = TextStyle(
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
+                        fontSize = 11.5.sp,
+                        lineHeight = 17.sp,
                         color = palette.mutedInk
                     )
                 )
@@ -1245,17 +1595,16 @@ private fun AccountProviderRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 11.dp),
+            .padding(vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = palette.primaryInk
             )
             Text(
@@ -1268,11 +1617,11 @@ private fun AccountProviderRow(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
                 .background(palette.elevatedBg)
-                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .padding(horizontal = 12.dp, vertical = 5.dp)
         ) {
             Text(
                 text = badgeText,
-                fontSize = 11.5.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.primaryInk
             )
@@ -1290,9 +1639,9 @@ private fun SettingValueRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
+            .padding(vertical = 13.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1312,7 +1661,7 @@ private fun MonochromeToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 7.dp),
+            .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1346,21 +1695,21 @@ private fun MonochromeInputBox(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(palette.inputBg)
-            .padding(horizontal = 12.dp, vertical = 11.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-            textStyle = TextStyle(color = palette.primaryInk, fontSize = 15.5.sp),
+            textStyle = TextStyle(color = palette.primaryInk, fontSize = 16.sp),
             cursorBrush = SolidColor(palette.primaryInk),
             modifier = Modifier.fillMaxWidth(),
             decorationBox = { inner ->
                 if (value.isEmpty()) {
-                    Text(placeholder, fontSize = 15.5.sp, color = palette.mutedInk)
+                    Text(placeholder, fontSize = 16.sp, color = palette.mutedInk)
                 }
                 inner()
             }

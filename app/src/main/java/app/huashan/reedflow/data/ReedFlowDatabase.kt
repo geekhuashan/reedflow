@@ -63,6 +63,7 @@ class ReedFlowDatabase(context: Context) :
                 feed_url TEXT NOT NULL,
                 site_url TEXT NOT NULL DEFAULT '',
                 icon_url TEXT NOT NULL DEFAULT '',
+                server_unread_count INTEGER NOT NULL DEFAULT -1,
                 UNIQUE(account_id, remote_id)
             )
             """.trimIndent()
@@ -110,7 +111,11 @@ class ReedFlowDatabase(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1 initial release schema
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE feeds ADD COLUMN server_unread_count INTEGER NOT NULL DEFAULT -1")
+            }
+        }
     }
 
     private fun bumpRevision() {
@@ -201,14 +206,15 @@ class ReedFlowDatabase(context: Context) :
         title: String,
         feedUrl: String,
         siteUrl: String,
-        iconUrl: String
+        iconUrl: String,
+        serverUnreadCount: Int = -1
     ): Long {
         val db = writableDatabase
-        val existingId = db.rawQuery(
-            "SELECT id, icon_url FROM feeds WHERE account_id = ? AND remote_id = ? LIMIT 1",
+        val existing = db.rawQuery(
+            "SELECT id, icon_url, server_unread_count FROM feeds WHERE account_id = ? AND remote_id = ? LIMIT 1",
             arrayOf(accountId.toString(), remoteId)
         ).use { c ->
-            if (c.moveToFirst()) Pair(c.getLong(0), c.getString(1)) else null
+            if (c.moveToFirst()) Triple(c.getLong(0), c.getString(1), c.getInt(2)) else null
         }
 
         val cv = ContentValues().apply {
@@ -218,11 +224,12 @@ class ReedFlowDatabase(context: Context) :
             put("title", title.ifBlank { feedUrl })
             put("feed_url", feedUrl)
             put("site_url", siteUrl)
-            put("icon_url", iconUrl.ifBlank { existingId?.second.orEmpty() })
+            put("icon_url", iconUrl.ifBlank { existing?.second.orEmpty() })
+            put("server_unread_count", if (serverUnreadCount >= 0) serverUnreadCount else (existing?.third ?: -1))
         }
-        val id = if (existingId != null) {
-            db.update("feeds", cv, "id = ?", arrayOf(existingId.first.toString()))
-            existingId.first
+        val id = if (existing != null) {
+            db.update("feeds", cv, "id = ?", arrayOf(existing.first.toString()))
+            existing.first
         } else {
             db.insertOrThrow("feeds", null, cv)
         }
@@ -235,7 +242,8 @@ class ReedFlowDatabase(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT f.id, f.account_id, f.remote_id, f.folder_title, f.title, f.feed_url, f.site_url, f.icon_url,
-                   COALESCE(SUM(CASE WHEN e.is_unread = 1 THEN 1 ELSE 0 END), 0) AS unread_cnt
+                   COALESCE(SUM(CASE WHEN e.is_unread = 1 THEN 1 ELSE 0 END), 0) AS unread_cnt,
+                   f.server_unread_count
             FROM feeds f
             LEFT JOIN entries e ON e.feed_id = f.id
             GROUP BY f.id
@@ -244,6 +252,8 @@ class ReedFlowDatabase(context: Context) :
             null
         ).use { c ->
             while (c.moveToNext()) {
+                val localUnread = c.getInt(8)
+                val serverUnread = c.getInt(9)
                 out += FeedSubscription(
                     id = c.getLong(0),
                     accountId = c.getLong(1),
@@ -253,11 +263,52 @@ class ReedFlowDatabase(context: Context) :
                     feedUrl = c.getString(5),
                     siteUrl = c.getString(6),
                     iconUrl = c.getString(7),
-                    unreadCount = c.getInt(8)
+                    unreadCount = if (serverUnread >= 0) maxOf(serverUnread, localUnread) else localUnread
                 )
             }
         }
         return out
+    }
+
+    /**
+     * Removes built-in demo showcase feeds/entries once a real cloud sync account (e.g. Miniflux)
+     * is connected, preventing duplicate feeds (e.g. 少数派 / 阮一峰) or demo counts.
+     */
+    fun purgeShowcaseSeedsIfCloudConnected() {
+        val accounts = getAccounts()
+        val hasCloud = accounts.any { it.provider != AccountProvider.LOCAL && it.isEnabled }
+        if (!hasCloud) return
+        val localIds = accounts.filter { it.provider == AccountProvider.LOCAL }.map { it.id }
+        if (localIds.isEmpty()) return
+
+        val showcaseUrls = arrayOf(
+            "https://sspai.com/feed",
+            "https://feeds.appinn.com/appinns/",
+            "https://www.ruanyifeng.com/blog/atom.xml",
+            "https://daringfireball.net/feeds/json",
+            "https://www.dwarkeshpatel.com/feed"
+        )
+        val db = writableDatabase
+        var changed = false
+        db.beginTransaction()
+        try {
+            val seedDeleted = db.delete("entries", "remote_id LIKE 'seed-%'", null)
+            if (seedDeleted > 0) changed = true
+            for (localId in localIds) {
+                for (url in showcaseUrls) {
+                    val del = db.delete(
+                        "feeds",
+                        "account_id = ? AND feed_url = ?",
+                        arrayOf(localId.toString(), url)
+                    )
+                    if (del > 0) changed = true
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (changed) bumpRevision()
     }
 
     data class IncomingEntryRecord(
@@ -443,8 +494,16 @@ class ReedFlowDatabase(context: Context) :
     }
 
     fun setArticleUnread(article: ArticleItem, unread: Boolean, enqueueRemoteSync: Boolean = true) {
+        val db = writableDatabase
         val cv = ContentValues().apply { put("is_unread", if (unread) 1 else 0) }
-        writableDatabase.update("entries", cv, "id = ?", arrayOf(article.id.toString()))
+        val updated = db.update("entries", cv, "id = ? AND is_unread != ?", arrayOf(article.id.toString(), if (unread) "1" else "0"))
+        if (updated > 0) {
+            val delta = if (unread) 1 else -1
+            db.execSQL(
+                "UPDATE feeds SET server_unread_count = MAX(0, server_unread_count + ?) WHERE id = ? AND server_unread_count >= 0",
+                arrayOf<Any>(delta, article.feedId)
+            )
+        }
         if (enqueueRemoteSync) {
             enqueueIfCloudAccount(
                 article.accountId,
@@ -452,6 +511,14 @@ class ReedFlowDatabase(context: Context) :
                 if (unread) PendingSyncOperation.MARK_UNREAD else PendingSyncOperation.MARK_READ
             )
         }
+        bumpRevision()
+    }
+
+    fun zeroFeedServerUnreadCount(feedId: Long) {
+        writableDatabase.execSQL(
+            "UPDATE feeds SET server_unread_count = 0 WHERE id = ? AND server_unread_count >= 0",
+            arrayOf<Any>(feedId)
+        )
         bumpRevision()
     }
 
@@ -463,7 +530,13 @@ class ReedFlowDatabase(context: Context) :
             val cv = ContentValues().apply { put("is_unread", 0) }
             for (art in articles) {
                 if (art.isUnread) {
-                    db.update("entries", cv, "id = ?", arrayOf(art.id.toString()))
+                    val updated = db.update("entries", cv, "id = ? AND is_unread = 1", arrayOf(art.id.toString()))
+                    if (updated > 0) {
+                        db.execSQL(
+                            "UPDATE feeds SET server_unread_count = MAX(0, server_unread_count - 1) WHERE id = ? AND server_unread_count >= 0",
+                            arrayOf<Any>(art.feedId)
+                        )
+                    }
                     enqueueIfCloudAccountInTx(db, art.accountId, art.remoteId, PendingSyncOperation.MARK_READ)
                 }
             }
@@ -728,7 +801,7 @@ class ReedFlowDatabase(context: Context) :
     }
 
     companion object {
-        private const val SCHEMA_VERSION = 1
+        private const val SCHEMA_VERSION = 2
 
         /**
          * Pure helper for testing Miniflux / server-crawler full-text enrichment refresh behavior.

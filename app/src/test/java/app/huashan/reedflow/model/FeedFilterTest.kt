@@ -174,9 +174,9 @@ class FeedFilterTest {
         val annotated = BionicReadingFormatter.format(text, enabled = true)
 
         assertEquals(text, annotated.text)
-        // 4 English words -> 4 SemiBold spans, 0 spans over Chinese prefix "好的阅读器 "
+        // 4 English words -> 4 Bold spans, 0 spans over Chinese prefix "好的阅读器 "
         assertEquals(4, annotated.spanStyles.size)
-        assertTrue(annotated.spanStyles.all { it.item.fontWeight == FontWeight.SemiBold })
+        assertTrue(annotated.spanStyles.all { it.item.fontWeight == FontWeight.Bold })
         assertTrue(annotated.spanStyles.none { it.start < 5 })
     }
 
@@ -211,6 +211,7 @@ class FeedFilterTest {
     fun `self updater compares semantic versions and selects arm64-v8a release asset`() {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta.2"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.2", "v0.1-beta.3"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.3", "v0.1-beta.4"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -294,5 +295,38 @@ class FeedFilterTest {
         assertNotNull(extracted)
         assertEquals(png64.size, extracted!!.size)
         assertEquals(9.toByte(), extracted[8])
+    }
+
+    @Test
+    fun `miniflux unread counters and inline html links parse accurately`() {
+        val countersJson = JSONObject(
+            """
+            {
+              "reads": {"1": 50, "2": 100},
+              "unreads": {"1": 16, "2": 1178, "9": 2369}
+            }
+            """.trimIndent()
+        )
+        val unreads = MinifluxSyncClient.parseUnreadCountersJson(countersJson)
+        assertEquals(16, unreads["1"])
+        assertEquals(1178, unreads["2"])
+        assertEquals(2369, unreads["9"])
+
+        val blocks = HtmlArticleParser.parseBlocks(
+            """
+            <p>New episode with <a href="https://example.com/john">John Schulman</a> and <a href="/beren">Beren Millidge</a>.</p>
+            <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>
+            """.trimIndent(),
+            "https://www.dwarkeshpatel.com/p/ai"
+        )
+        val para = blocks.filterIsInstance<ArticleBlock.Paragraph>().first()
+        assertEquals("New episode with John Schulman and Beren Millidge.", para.text)
+        assertEquals(2, para.links.size)
+        assertEquals("John Schulman", para.text.substring(para.links[0].start, para.links[0].end))
+        assertEquals("https://example.com/john", para.links[0].url)
+        assertEquals("https://www.dwarkeshpatel.com/beren", para.links[1].url)
+
+        val embed = blocks.filterIsInstance<ArticleBlock.EmbeddedMedia>().first()
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", embed.url)
     }
 }

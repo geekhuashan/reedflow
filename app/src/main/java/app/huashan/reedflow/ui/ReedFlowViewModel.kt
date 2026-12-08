@@ -70,7 +70,7 @@ data class ReedFlowUiState(
     val accounts: List<SyncAccount> = emptyList(),
     val feeds: List<FeedSubscription> = emptyList(),
     val folderGroups: List<FolderGroup> = emptyList(),
-    val collapsedFolders: Set<String> = emptySet(),
+    val expandedFolders: Set<String> = emptySet(),
     val articles: List<ArticleItem> = emptyList(),
     val totalUnreadCount: Int = 0,
     val totalStarredCount: Int = 0,
@@ -215,7 +215,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     private data class TransientState(
         val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
         val bottomFilter: FeedFilter = FeedFilter.UNREAD,
-        val collapsedFolders: Set<String> = emptySet(),
+        val expandedFolders: Set<String> = emptySet(),
         val isSyncing: Boolean = false,
         val isDiscoveringFeed: Boolean = false,
         val discoveredCandidate: DiscoveredFeedCandidate? = null,
@@ -279,7 +279,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             accounts = accounts,
             feeds = feeds,
             folderGroups = groups,
-            collapsedFolders = tr.collapsedFolders,
+            expandedFolders = tr.expandedFolders,
             articles = articles,
             totalUnreadCount = feeds.sumOf { it.unreadCount },
             totalStarredCount = articles.count { it.isStarred },
@@ -303,8 +303,9 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReedFlowUiState())
 
     init {
+        database.purgeShowcaseSeedsIfCloudConnected()
         PeriodicFeedSyncWorker.schedule(application, preferencesStore.state.value.syncIntervalMinutes)
-        // Auto-refresh connected cloud accounts on cold start (also populates native Miniflux feed icons)
+        // Auto-refresh connected cloud accounts on cold start (populates native Miniflux feed icons & exact counters)
         if (database.getAccounts().any { it.provider != AccountProvider.LOCAL && it.isEnabled }) {
             refreshFeeds()
         }
@@ -336,6 +337,20 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 searchQuery = ""
             )
         }
+        // Hydrate older unread entries on demand if server unread counter exceeds locally cached entries
+        viewModelScope.launch {
+            val allFeeds = database.getFeedsWithUnreadCounts()
+            val targetFeeds = when (scope) {
+                is TimelineScope.Feed -> allFeeds.filter { it.id == scope.feedId && it.unreadCount > 0 }
+                is TimelineScope.Folder -> allFeeds.filter {
+                    it.folderTitle.equals(scope.folderName, ignoreCase = true) && it.unreadCount > 0
+                }
+                else -> emptyList()
+            }
+            if (targetFeeds.isNotEmpty()) {
+                syncCoordinator.hydrateMinifluxFeedsOnDemand(targetFeeds)
+            }
+        }
     }
 
     fun openArticle(article: ArticleItem, currentScope: TimelineScope) {
@@ -355,14 +370,22 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         transient.update { it.copy(bottomFilter = filter) }
     }
 
-    fun toggleFolderCollapsed(folderTitle: String) {
+    fun toggleFolderExpanded(folderTitle: String) {
         transient.update { cur ->
-            val next = if (folderTitle in cur.collapsedFolders) {
-                cur.collapsedFolders - folderTitle
+            val next = if (folderTitle in cur.expandedFolders) {
+                cur.expandedFolders - folderTitle
             } else {
-                cur.collapsedFolders + folderTitle
+                cur.expandedFolders + folderTitle
             }
-            cur.copy(collapsedFolders = next)
+            cur.copy(expandedFolders = next)
+        }
+    }
+
+    fun toggleAllFoldersExpanded() {
+        val allTitles = uiState.value.folderGroups.map { it.title }.toSet()
+        transient.update { cur ->
+            val next = if (cur.expandedFolders.isNotEmpty()) emptySet() else allTitles
+            cur.copy(expandedFolders = next)
         }
     }
 
@@ -419,6 +442,28 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         database.markArticlesReadBatch(unreadList)
         unreadList.map { it.accountId }.distinct().forEach(::flushPendingAsync)
         transient.update { it.copy(statusMessage = "Marked ${unreadList.size} articles as read") }
+    }
+
+    fun markScopeRead(scope: TimelineScope, visibleArticles: List<ArticleItem>) {
+        val unreadList = visibleArticles.filter { it.isUnread }
+        if (unreadList.isNotEmpty()) {
+            database.markArticlesReadBatch(unreadList)
+            unreadList.map { it.accountId }.distinct().forEach(::flushPendingAsync)
+        }
+        val allFeeds = database.getFeedsWithUnreadCounts()
+        val scopeFeeds = when (scope) {
+            is TimelineScope.Feed -> allFeeds.filter { it.id == scope.feedId && it.unreadCount > 0 }
+            is TimelineScope.Folder -> allFeeds.filter {
+                it.folderTitle.equals(scope.folderName, ignoreCase = true) && it.unreadCount > 0
+            }
+            else -> emptyList()
+        }
+        if (scopeFeeds.isNotEmpty()) {
+            viewModelScope.launch {
+                syncCoordinator.markMinifluxFeedsAllReadOnServer(scopeFeeds)
+            }
+        }
+        transient.update { it.copy(statusMessage = "Marked as read") }
     }
 
     fun toggleBionicReading() {

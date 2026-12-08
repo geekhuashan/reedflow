@@ -24,7 +24,8 @@ data class MinifluxRemoteFeed(
     val title: String,
     val feedUrl: String,
     val siteUrl: String,
-    val iconUrl: String
+    val iconUrl: String,
+    val serverUnreadCount: Int = -1
 )
 
 data class MinifluxRemoteEntry(
@@ -92,7 +93,8 @@ class MinifluxSyncClient(
         credentialValue: String
     ): MinifluxSyncSnapshot {
         val base = normalizeBaseUrl(serverUrl)
-        val feeds = fetchFeeds(base, authMode, username, credentialValue)
+        val unreadCounters = fetchFeedUnreadCounters(base, authMode, username, credentialValue)
+        val feeds = fetchFeeds(base, authMode, username, credentialValue, unreadCounters)
 
         val entriesById = linkedMapOf<String, MinifluxRemoteEntry>()
         val unreadIds = mutableSetOf<String>()
@@ -101,7 +103,7 @@ class MinifluxSyncClient(
         var totalUnread = 0
         var fetchedAllUnread = true
 
-        while (offset < 1500) {
+        while (offset < 2500) {
             val pageObj = getJsonObject(
                 url = "$base/v1/entries?status=unread&order=published_at&direction=desc&limit=$pageSize&offset=$offset",
                 authMode = authMode,
@@ -119,7 +121,7 @@ class MinifluxSyncClient(
             offset += arr.length()
             if (offset >= totalUnread) break
         }
-        if (totalUnread > 1500) {
+        if (totalUnread > 2500) {
             fetchedAllUnread = false
         }
 
@@ -315,11 +317,65 @@ class MinifluxSyncClient(
         }.getOrDefault(false)
     }
 
-    private fun fetchFeeds(
+    fun fetchFeedUnreadEntries(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        feedRemoteId: String,
+        limit: Int = 200
+    ): List<MinifluxRemoteEntry> {
+        val base = normalizeBaseUrl(serverUrl)
+        val numericId = feedRemoteId.toLongOrNull() ?: return emptyList()
+        val pageObj = getJsonObject(
+            url = "$base/v1/feeds/$numericId/entries?status=unread&order=published_at&direction=desc&limit=$limit",
+            authMode = authMode,
+            username = username,
+            credentialValue = credentialValue
+        )
+        val arr = pageObj.optJSONArray("entries") ?: JSONArray()
+        val out = ArrayList<MinifluxRemoteEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            out += parseEntryJson(arr.getJSONObject(i))
+        }
+        return out
+    }
+
+    fun markFeedAllReadOnServer(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        feedRemoteId: String
+    ): Boolean {
+        val base = normalizeBaseUrl(serverUrl)
+        val numericId = feedRemoteId.toLongOrNull() ?: return false
+        val req = authorizedBuilder("$base/v1/feeds/$numericId/mark-all-as-read", authMode, username, credentialValue)
+            .put("".toRequestBody(JSON_MEDIA))
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    private fun fetchFeedUnreadCounters(
         base: String,
         authMode: MinifluxAuthMode,
         username: String,
         credentialValue: String
+    ): Map<String, Int> {
+        return runCatching {
+            val obj = getJsonObject("$base/v1/feeds/counters", authMode, username, credentialValue)
+            parseUnreadCountersJson(obj)
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun fetchFeeds(
+        base: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        unreadCounters: Map<String, Int> = emptyMap()
     ): List<MinifluxRemoteFeed> {
         val req = authorizedBuilder("$base/v1/feeds", authMode, username, credentialValue).get().build()
         val rawEntries = mutableListOf<Pair<MinifluxRemoteFeed, Long>>()
@@ -335,13 +391,15 @@ class MinifluxSyncClient(
                     .ifBlank { "Subscriptions" }
                 val iconId = obj.optJSONObject("icon")?.optLong("icon_id", 0L) ?: 0L
                 val originFavicon = deriveOriginFaviconUrl(siteUrl.ifBlank { feedUrl })
+                val exactUnread = unreadCounters[id] ?: 0
                 val feed = MinifluxRemoteFeed(
                     remoteId = id,
                     folderTitle = catTitle,
                     title = obj.optString("title").ifBlank { feedUrl },
                     feedUrl = feedUrl,
                     siteUrl = siteUrl,
-                    iconUrl = originFavicon
+                    iconUrl = originFavicon,
+                    serverUnreadCount = exactUnread
                 )
                 rawEntries += feed to iconId
             }
@@ -490,6 +548,17 @@ class MinifluxSyncClient(
                 isUnread = obj.optString("status", "unread") == "unread",
                 isStarred = obj.optBoolean("starred", false)
             )
+        }
+
+        fun parseUnreadCountersJson(countersObj: JSONObject): Map<String, Int> {
+            val unreads = countersObj.optJSONObject("unreads") ?: return emptyMap()
+            val out = mutableMapOf<String, Int>()
+            val keys = unreads.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                out[k] = unreads.optInt(k, 0).coerceAtLeast(0)
+            }
+            return out
         }
 
         fun deriveOriginFaviconUrl(siteOrFeedUrl: String): String {
