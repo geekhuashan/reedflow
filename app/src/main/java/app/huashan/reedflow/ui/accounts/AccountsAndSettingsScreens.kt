@@ -203,19 +203,19 @@ fun SettingsAndSyncScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
+                .height(48.dp)
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (subPage == SettingsSubPage.ROOT) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromeCloseGlyph(tint = palette.secondaryInk, size = 18.dp)
+                    MonochromeCloseGlyph(tint = palette.secondaryInk, size = 22.dp)
                 }
             } else {
                 Row(
@@ -225,7 +225,7 @@ fun SettingsAndSyncScreen(
                         .clickable { subPage = SettingsSubPage.ROOT }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 20.dp)
+                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 23.dp)
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Settings",
@@ -268,7 +268,7 @@ fun SettingsAndSyncScreen(
             ) {
                 when (currentSubPage) {
                     SettingsSubPage.ROOT -> {
-                        // Indented bold "Settings" header aligned with menu labels (22 + 28 + 18 = 68dp)
+                        // Indented bold "Settings" header aligned with menu labels (22 + 32 + 18 = 72dp)
                         Text(
                             text = "Settings",
                             style = MaterialTheme.typography.headlineMedium.copy(
@@ -277,7 +277,7 @@ fun SettingsAndSyncScreen(
                                 fontWeight = FontWeight.Bold
                             ),
                             color = palette.primaryInk,
-                            modifier = Modifier.padding(start = 68.dp, top = 8.dp, bottom = 22.dp)
+                            modifier = Modifier.padding(start = 72.dp, top = 8.dp, bottom = 22.dp)
                         )
 
                         ReederMenuRow(
@@ -810,7 +810,7 @@ private fun ReederMenuRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.width(28.dp),
+            modifier = Modifier.width(32.dp),
             contentAlignment = Alignment.Center
         ) {
             icon()
@@ -855,7 +855,7 @@ private fun ReederAccountRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.width(28.dp),
+            modifier = Modifier.width(32.dp),
             contentAlignment = Alignment.Center
         ) {
             icon()
@@ -987,12 +987,12 @@ fun AddAndAccountsScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromeCloseGlyph(tint = palette.secondaryInk, size = 18.dp)
+                    MonochromeCloseGlyph(tint = palette.secondaryInk, size = 22.dp)
                 }
                 Text(
                     text = "Done",
@@ -1082,14 +1082,14 @@ fun AddAndAccountsScreen(
                     )
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(30.dp)
                             .clickable {
                                 urlInput = ""
                                 onClearDiscovered()
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        MonochromeCloseGlyph(tint = palette.mutedInk, size = 14.dp)
+                        MonochromeCloseGlyph(tint = palette.mutedInk, size = 16.dp)
                     }
                 }
             }
@@ -1319,7 +1319,7 @@ fun ConnectMinifluxScreen(
                         .clickable(onClick = onCancel)
                         .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 20.dp)
+                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 23.dp)
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = palette.secondaryInk)
                 }
@@ -1556,7 +1556,7 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
                         .clickable(onClick = onBack)
                         .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
-                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 20.dp)
+                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 23.dp)
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Back", style = MaterialTheme.typography.bodyMedium, color = palette.secondaryInk)
                 }

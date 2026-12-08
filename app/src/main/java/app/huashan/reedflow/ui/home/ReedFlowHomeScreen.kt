@@ -874,18 +874,18 @@ private fun SubscriptionsDirectoryScreen(
                     .fillMaxWidth()
                     .background(palette.directoryBg)
                     .statusBarsPadding()
-                    .height(52.dp)
+                    .height(54.dp)
                     .padding(horizontal = 12.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .size(40.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onOpenSettings),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 22.dp)
+                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 26.dp)
                 }
 
                 Box(modifier = Modifier.align(Alignment.Center)) {
@@ -898,12 +898,12 @@ private fun SubscriptionsDirectoryScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .size(40.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onOpenAdd),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromePlusGlyph(tint = palette.secondaryInk, size = 21.dp)
+                    MonochromePlusGlyph(tint = palette.secondaryInk, size = 25.dp)
                 }
             }
         },
@@ -999,7 +999,7 @@ private fun SubscriptionsDirectoryScreen(
                     Box(modifier = Modifier.rotate(allChevronRotation)) {
                         MonochromeChevronDownGlyph(
                             tint = if (anyExpanded) palette.secondaryInk else palette.mutedInk,
-                            size = 14.dp
+                            size = 17.dp
                         )
                     }
                 }
@@ -1081,13 +1081,13 @@ private fun FlatFolderHeaderRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(7.dp))
                     .clickable(onClick = onToggleExpand),
                 contentAlignment = Alignment.Center
             ) {
                 Box(modifier = Modifier.rotate(chevronAngle)) {
-                    MonochromeChevronRightGlyph(tint = palette.secondaryInk, size = 15.dp)
+                    MonochromeChevronRightGlyph(tint = palette.secondaryInk, size = 18.dp)
                 }
             }
             Spacer(modifier = Modifier.width(6.dp))
@@ -1137,7 +1137,7 @@ private fun FlatFeedChildRow(
                 title = feed.title,
                 iconUrl = feed.iconUrl,
                 loader = bitmapLoader,
-                size = 24.dp,
+                size = 26.dp,
                 circular = true
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -1287,7 +1287,7 @@ private fun DateGroupedTimelineScreen(
         }
     }
 
-    val textAxisStart = 56.dp
+    val textAxisStart = 58.dp
 
     Scaffold(
         containerColor = palette.timelineBg,
@@ -1301,30 +1301,30 @@ private fun DateGroupedTimelineScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(52.dp)
                         .padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onBack),
                         contentAlignment = Alignment.Center
                     ) {
-                        MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 22.dp)
+                        MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 26.dp)
                     }
 
                     Box {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .clickable { showOverflowMenu = true },
                             contentAlignment = Alignment.Center
                         ) {
-                            MonochromeMoreDotsGlyph(tint = palette.secondaryInk, size = 21.dp)
+                            MonochromeMoreDotsGlyph(tint = palette.secondaryInk, size = 25.dp)
                         }
                         DropdownMenu(
                             expanded = showOverflowMenu,
@@ -1548,7 +1548,7 @@ private fun TimelineArticleRowContent(
                 feedIconUrl = article.feedIconUrl,
                 thumbnailUrl = article.thumbnailUrl,
                 loader = bitmapLoader,
-                size = 28.dp
+                size = 30.dp
             )
         }
 

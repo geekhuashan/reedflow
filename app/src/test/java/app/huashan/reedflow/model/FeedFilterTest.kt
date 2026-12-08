@@ -214,6 +214,7 @@ class FeedFilterTest {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.3", "v0.1-beta.4"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.4", "v0.1-beta.5"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.5", "v0.1-beta.6"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.6", "v0.1-beta.7"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))

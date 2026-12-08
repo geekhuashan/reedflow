@@ -23,13 +23,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -40,7 +44,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,7 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -68,13 +71,16 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,6 +100,7 @@ import app.huashan.reedflow.ui.components.MonochromeRingGlyph
 import app.huashan.reedflow.ui.components.MonochromeShareGlyph
 import app.huashan.reedflow.ui.components.MonochromeStarGlyph
 import app.huashan.reedflow.ui.components.MonochromeTwoToneBrGlyph
+import app.huashan.reedflow.ui.components.MonochromeWidePullChevron
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
@@ -108,12 +115,14 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * iOS Reeder 5 Screen 3 (Article Reader) with 120Hz Physical Vertical Paper-Sheet Paging:
- * - Tapping `⌄` (or pulling up past the bottom of the article) glides a full-height paper sheet up
- *   from the bottom (`+100% -> 0%`) over a -30% parallax-receding outgoing sheet in GPU `graphicsLayer`.
- * - Pulling down at the top of the article (`scrollState.value == 0`) tracks your thumb 1:1 with
- *   elastic damping, reveals the Previous Article title & haptic threshold indicator, and seamlessly
- *   continues gliding downward into the Previous Article upon release.
+ * Authentic iOS Reeder 5 Immersive Full-Screen Reader:
+ * 1. Floating Top & Bottom Bars auto-hide smoothly via 120Hz GPU `graphicsLayer` as soon as you
+ *    scroll down to read (zero layout resize / zero text jump), leaving only a clean status-bar
+ *    paper cap at the top and edge-to-edge paper at the bottom. Scroll back up, return to top, or
+ *    single-tap blank text to summon the bars back.
+ * 2. Reaching the bottom and pulling further reveals iOS Reeder's signature minimalist wide `∨`
+ *    chevron in the bottom whitespace; pulling past threshold advances seamlessly to Next Article.
+ * 3. Pulling down at the top reveals the matching minimalist `∧` chevron to return to Previous Article.
  */
 @Composable
 fun ArticleReaderScreen(
@@ -137,6 +146,8 @@ fun ArticleReaderScreen(
     onNextArticle: () -> Unit
 ) {
     var showMorePanel by rememberSaveable { mutableStateOf(false) }
+    var barsHidden by remember { mutableStateOf(false) }
+
     BackHandler(enabled = showMorePanel) {
         showMorePanel = false
     }
@@ -145,13 +156,13 @@ fun ArticleReaderScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val viewConfig = LocalViewConfiguration.current
     val coroutineScope = rememberCoroutineScope()
 
     val hasNextArticle = nextArticle != null
     val hasPreviousArticle = previousArticle != null
 
-    // Pre-warm adjacent articles' parsed blocks off the main thread so `⌄` & pull transitions
-    // have 0.0ms HTML parsing latency on frame 1!
+    // Pre-warm adjacent articles' parsed blocks off-thread for 0.0ms frame-1 paging
     LaunchedEffect(previousArticle?.id, nextArticle?.id) {
         withContext(Dispatchers.Default) {
             previousArticle?.let { HtmlArticleParser.parseBlocks(it.activeHtml, it.articleUrl) }
@@ -159,9 +170,7 @@ fun ArticleReaderScreen(
         }
     }
 
-    // ---- 120Hz GPU Vertical Sheet Transition State ----
-    // direction: +1 = Next (incoming sheet rises from bottom +H -> 0 over receding outgoing 0 -> -0.30H)
-    //            -1 = Previous (outgoing sheet drops from releaseOffset -> +H revealing incoming -0.28H -> 0)
+    // ---- 120Hz GPU Vertical Paper-Sheet Paging State ----
     var settledArticle by remember { mutableStateOf(article) }
     var outgoingArticle by remember { mutableStateOf<ArticleItem?>(null) }
     var outgoingLastScrollY by remember { mutableIntStateOf(0) }
@@ -169,18 +178,22 @@ fun ArticleReaderScreen(
     var pendingDirection by remember { mutableIntStateOf(1) }
     var pendingReleaseFraction by remember { mutableFloatStateOf(0f) }
     var activeDirection by remember { mutableIntStateOf(1) }
+    var isPullingBottomForNext by remember { mutableStateOf(false) }
 
     val sheetProgress = remember { Animatable(1f) }
     val sheetSpring = remember {
         spring<Float>(dampingRatio = 1.0f, stiffness = 360f, visibilityThreshold = 0.0005f)
     }
 
-    // Keep live field updates (star/unread/full-text) synced onto settledArticle when ID hasn't changed
     if (article.id == settledArticle.id) {
         settledArticle = article
     }
 
     LaunchedEffect(article.id) {
+        // Fresh article always starts with top & bottom bars visible at rest
+        barsHidden = false
+        showMorePanel = false
+        isPullingBottomForNext = false
         if (article.id != settledArticle.id) {
             outgoingLastScrollY = activeScrollRef?.value ?: 0
             outgoingArticle = settledArticle
@@ -195,6 +208,24 @@ fun ArticleReaderScreen(
             outgoingArticle = null
         }
     }
+
+    // Smooth GPU bar-hide animation (0f = bars shown, 1f = bars hidden offscreen)
+    val effectiveBarsHidden = (barsHidden && !showMorePanel) || isPullingBottomForNext
+    val barHideProgress by animateFloatAsState(
+        targetValue = if (effectiveBarsHidden) 1f else 0f,
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 440f),
+        label = "reader_bars_auto_hide"
+    )
+
+    val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topToolbarHeightDp = 52.dp
+    val bottomToolbarHeightDp = 56.dp
+    val contentTopPaddingDp = statusTopDp + topToolbarHeightDp + 12.dp
+    val contentBottomPaddingDp = navBottomDp + bottomToolbarHeightDp + 26.dp
+
+    val topSlideDistancePx = with(density) { (statusTopDp + topToolbarHeightDp + 8.dp).toPx() }
+    val bottomSlideDistancePx = with(density) { (navBottomDp + bottomToolbarHeightDp + 12.dp).toPx() }
 
     val bodyTextStyle = TextStyle(
         fontFamily = readerFontFamily,
@@ -214,33 +245,474 @@ fun ArticleReaderScreen(
         color = palette.primaryInk
     )
 
-    Scaffold(
-        containerColor = palette.readerBg,
-        topBar = {
+    val shadowHeightPx = with(density) { 18.dp.toPx() }
+    val pullThresholdPx = with(density) { 74.dp.toPx() }
+    val maxPullDampedPx = with(density) { 164.dp.toPx() }
+    val hideScrollThresholdPx = with(density) { 18.dp.toPx() }
+    val showScrollThresholdPx = with(density) { 32.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.readerBg)
+    ) {
+        // ====================================================================
+        // Full-Screen Immersive Reading Canvas (Zero layout resize when bars hide!)
+        // ====================================================================
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val containerHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+            val outArt = outgoingArticle
+
+            if (outArt != null && activeDirection == 1) {
+                // Outgoing sheet receding upward with -30% parallax while Next sheet rises over it
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = sheetProgress.value
+                            translationY = -size.height * 0.30f * p
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            val p = sheetProgress.value
+                            drawRect(Color.Black.copy(alpha = 0.09f * p))
+                        }
+                ) {
+                    StaticArticleSheetBody(
+                        article = outArt,
+                        initialScrollY = outgoingLastScrollY,
+                        topContentPadding = contentTopPaddingDp,
+                        bottomContentPadding = contentBottomPaddingDp,
+                        preferences = preferences,
+                        readerFontFamily = readerFontFamily,
+                        bodyTextStyle = bodyTextStyle,
+                        headlineTextStyle = headlineTextStyle,
+                        bitmapLoader = bitmapLoader
+                    )
+                }
+            }
+
+            key(settledArticle.id) {
+                val scrollState = rememberScrollState()
+                LaunchedEffect(scrollState) {
+                    activeScrollRef = scrollState
+                }
+
+                // Auto-hide / auto-show bars on scroll direction (exact iOS Reeder behavior!)
+                LaunchedEffect(scrollState) {
+                    var lastScrollY = scrollState.value
+                    var downAccum = 0
+                    var upAccum = 0
+                    androidx.compose.runtime.snapshotFlow { scrollState.value }.collect { y ->
+                        val dy = y - lastScrollY
+                        lastScrollY = y
+                        if (y <= 10) {
+                            downAccum = 0
+                            upAccum = 0
+                            if (barsHidden) barsHidden = false
+                            return@collect
+                        }
+                        if (dy > 0) {
+                            // Scrolling down to read -> auto-hide top & bottom bars!
+                            downAccum += dy
+                            upAccum = 0
+                            if (downAccum >= hideScrollThresholdPx && !barsHidden) {
+                                barsHidden = true
+                                showMorePanel = false
+                            }
+                        } else if (dy < 0) {
+                            // Scrolling back up -> reveal bars once deliberate upward motion occurs
+                            upAccum += -dy
+                            downAccum = 0
+                            // Avoid flashing bars back on if we're right at maxValue bouncing off bottom pull
+                            val nearBottom = scrollState.maxValue > 0 && y >= scrollState.maxValue - 8
+                            if (upAccum >= showScrollThresholdPx && barsHidden && !nearBottom) {
+                                barsHidden = false
+                            }
+                        }
+                    }
+                }
+
+                val pullOffsetAnim = remember { Animatable(0f) }
+                var rawPullPx by remember { mutableFloatStateOf(0f) }
+                var crossedHapticThreshold by remember { mutableStateOf(false) }
+
+                val latestPrev by rememberUpdatedState(previousArticle)
+                val latestNext by rememberUpdatedState(nextArticle)
+                val latestOnPrev by rememberUpdatedState(onPreviousArticle)
+                val latestOnNext by rememberUpdatedState(onNextArticle)
+
+                val pullConnection = remember(scrollState) {
+                    object : NestedScrollConnection {
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            if (rawPullPx > 0f && available.y < 0f) {
+                                val nextRaw = (rawPullPx + available.y / 0.54f).coerceAtLeast(0f)
+                                rawPullPx = nextRaw
+                                val damped = (rawPullPx * 0.54f).coerceAtMost(maxPullDampedPx)
+                                if (damped < pullThresholdPx) crossedHapticThreshold = false
+                                coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
+                                return Offset(0f, available.y)
+                            }
+                            if (rawPullPx < 0f && available.y > 0f) {
+                                val nextRaw = (rawPullPx + available.y / 0.54f).coerceAtMost(0f)
+                                rawPullPx = nextRaw
+                                val damped = (rawPullPx * 0.54f).coerceAtLeast(-maxPullDampedPx)
+                                if (abs(damped) < pullThresholdPx) crossedHapticThreshold = false
+                                if (nextRaw == 0f) isPullingBottomForNext = false
+                                coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
+                                return Offset(0f, available.y)
+                            }
+                            return Offset.Zero
+                        }
+
+                        override fun onPostScroll(
+                            consumed: Offset,
+                            available: Offset,
+                            source: NestedScrollSource
+                        ): Offset {
+                            if (source != NestedScrollSource.UserInput || outgoingArticle != null) {
+                                return Offset.Zero
+                            }
+                            // Top pull-down -> Previous Article (`∧`)
+                            if (available.y > 0f && scrollState.value == 0 && latestPrev != null) {
+                                rawPullPx += available.y
+                                val damped = (rawPullPx * 0.54f).coerceAtMost(maxPullDampedPx)
+                                if (damped >= pullThresholdPx && !crossedHapticThreshold) {
+                                    crossedHapticThreshold = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
+                                return Offset(0f, available.y)
+                            }
+                            // Bottom pull-up -> Next Article (`∨`, auto-hiding bars cleanly)
+                            if (available.y < 0f && !scrollState.canScrollForward && latestNext != null) {
+                                isPullingBottomForNext = true
+                                barsHidden = true
+                                showMorePanel = false
+                                rawPullPx += available.y
+                                val damped = (rawPullPx * 0.54f).coerceAtLeast(-maxPullDampedPx)
+                                if (abs(damped) >= pullThresholdPx && !crossedHapticThreshold) {
+                                    crossedHapticThreshold = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
+                                return Offset(0f, available.y)
+                            }
+                            return Offset.Zero
+                        }
+
+                        override suspend fun onPreFling(available: Velocity): Velocity {
+                            val currentDamped = pullOffsetAnim.value
+                            rawPullPx = 0f
+                            crossedHapticThreshold = false
+
+                            if (currentDamped >= pullThresholdPx && latestPrev != null) {
+                                isPullingBottomForNext = false
+                                pendingDirection = -1
+                                pendingReleaseFraction = (currentDamped / containerHeightPx).coerceIn(0.04f, 0.45f)
+                                pullOffsetAnim.snapTo(0f)
+                                latestOnPrev()
+                                return available
+                            }
+                            if (currentDamped <= -pullThresholdPx && latestNext != null) {
+                                isPullingBottomForNext = false
+                                pendingDirection = 1
+                                pendingReleaseFraction = (abs(currentDamped) / containerHeightPx).coerceIn(0.04f, 0.42f)
+                                pullOffsetAnim.snapTo(0f)
+                                latestOnNext()
+                                return available
+                            }
+                            if (abs(currentDamped) > 0.5f) {
+                                pullOffsetAnim.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(dampingRatio = 1f, stiffness = 480f)
+                                )
+                                isPullingBottomForNext = false
+                                return available
+                            }
+                            isPullingBottomForNext = false
+                            return Velocity.Zero
+                        }
+                    }
+                }
+
+                LaunchedEffect(scrollState.isScrollInProgress) {
+                    if (!scrollState.isScrollInProgress && abs(pullOffsetAnim.value) > 0.5f && rawPullPx == 0f) {
+                        pullOffsetAnim.animateTo(0f, spring(dampingRatio = 1f, stiffness = 480f))
+                        isPullingBottomForNext = false
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    val curPull = pullOffsetAnim.value
+
+                    // ---- Minimalist iOS Reeder Top `∧` Chevron (Pull Down -> Previous) ----
+                    if (curPull > 6f && previousArticle != null) {
+                        val progress = (curPull / pullThresholdPx).coerceIn(0f, 1f)
+                        val ready = curPull >= pullThresholdPx
+                        val scale by animateFloatAsState(
+                            targetValue = if (ready) 1.08f else (0.82f + 0.18f * progress),
+                            animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+                            label = "prev_chevron_scale"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = statusTopDp + 12.dp)
+                                .height(with(density) { curPull.toDp().coerceAtLeast(36.dp) }),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = (progress * 1.15f).coerceIn(0f, 1f)
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                            ) {
+                                MonochromeWidePullChevron(
+                                    pointDown = false,
+                                    tint = if (ready) palette.secondaryInk else palette.mutedInk,
+                                    width = 40.dp,
+                                    height = 20.dp
+                                )
+                            }
+                        }
+                    }
+
+                    // ---- Minimalist iOS Reeder Bottom `∨` Chevron (Photo 3: Pull Up -> Next!) ----
+                    if (curPull < -6f && nextArticle != null) {
+                        val pullAbs = abs(curPull)
+                        val progress = (pullAbs / pullThresholdPx).coerceIn(0f, 1f)
+                        val ready = pullAbs >= pullThresholdPx
+                        val scale by animateFloatAsState(
+                            targetValue = if (ready) 1.08f else (0.82f + 0.18f * progress),
+                            animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+                            label = "next_chevron_scale"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = navBottomDp + 20.dp)
+                                .height(with(density) { pullAbs.toDp().coerceAtLeast(44.dp) }),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = (progress * 1.15f).coerceIn(0f, 1f)
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                            ) {
+                                MonochromeWidePullChevron(
+                                    pointDown = true,
+                                    tint = if (ready) palette.secondaryInk else palette.mutedInk,
+                                    width = 40.dp,
+                                    height = 20.dp
+                                )
+                            }
+                        }
+                    }
+
+                    // ---- Active Article Sheet (GPU graphicsLayer + single-tap bar toggle) ----
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = sheetProgress.value
+                                val sheetTransY = if (outArt != null) {
+                                    if (activeDirection == 1) {
+                                        size.height * (1f - p)
+                                    } else {
+                                        -size.height * 0.28f * (1f - p)
+                                    }
+                                } else {
+                                    0f
+                                }
+                                translationY = sheetTransY + pullOffsetAnim.value
+                            }
+                            .drawWithContent {
+                                val p = sheetProgress.value
+                                if (outArt != null && activeDirection == 1 && p in 0.005f..0.995f) {
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.12f * p)),
+                                            startY = -shadowHeightPx,
+                                            endY = 0f
+                                        ),
+                                        topLeft = Offset(0f, -shadowHeightPx),
+                                        size = Size(size.width, shadowHeightPx)
+                                    )
+                                }
+                                drawContent()
+                                if (outArt != null && activeDirection == -1 && p < 0.999f) {
+                                    drawRect(Color.Black.copy(alpha = 0.09f * (1f - p)))
+                                }
+
+                                // Thin iOS Reeder right-edge scroll position indicator while scrolling
+                                if (scrollState.isScrollInProgress && scrollState.maxValue > 40) {
+                                    val barW = 2.6.dp.toPx()
+                                    val marginEnd = 3.dp.toPx()
+                                    val topSafe = with(density) { (statusTopDp + 8.dp).toPx() }
+                                    val botSafe = with(density) { (navBottomDp + 12.dp).toPx() }
+                                    val trackH = (size.height - topSafe - botSafe).coerceAtLeast(40f)
+                                    val totalContentH = size.height + scrollState.maxValue
+                                    val thumbH = ((size.height / totalContentH) * trackH).coerceIn(32.dp.toPx(), trackH * 0.6f)
+                                    val frac = (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
+                                    val thumbY = topSafe + (trackH - thumbH) * frac
+                                    drawRoundRect(
+                                        color = palette.mutedInk.copy(alpha = 0.45f),
+                                        topLeft = Offset(size.width - marginEnd - barW, thumbY),
+                                        size = Size(barW, thumbH),
+                                        cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                                    )
+                                }
+                            }
+                            // Only cover the paper area so pulling past top/bottom reveals `∧` / `∨` underneath!
+                            .nestedScroll(pullConnection)
+                            // Non-intrusive tap detector on Final pass: tapping blank text toggles bars,
+                            // while underlined links, scrolling, and long-press text selection remain untouched!
+                            .pointerInput(viewConfig) {
+                                val slopSq = viewConfig.touchSlop * viewConfig.touchSlop
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val downEvt = awaitPointerEvent(PointerEventPass.Initial)
+                                        val firstDown = downEvt.changes.firstOrNull { it.pressed } ?: continue
+                                        if (downEvt.changes.size > 1) continue
+                                        val downPos = firstDown.position
+                                        val downTime = firstDown.uptimeMillis
+                                        var movedOrMulti = false
+                                        var wasConsumedByChild = false
+                                        while (true) {
+                                            val evt = awaitPointerEvent(PointerEventPass.Final)
+                                            if (evt.changes.size > 1) movedOrMulti = true
+                                            val ch = evt.changes.firstOrNull { it.id == firstDown.id } ?: break
+                                            val dx = ch.position.x - downPos.x
+                                            val dy = ch.position.y - downPos.y
+                                            if (dx * dx + dy * dy > slopSq) movedOrMulti = true
+                                            if (ch.isConsumed) wasConsumedByChild = true
+                                            if (!ch.pressed) {
+                                                val dt = ch.uptimeMillis - downTime
+                                                if (!movedOrMulti && !wasConsumedByChild && dt in 15L..280L) {
+                                                    if (showMorePanel) {
+                                                        showMorePanel = false
+                                                    } else {
+                                                        barsHidden = !barsHidden
+                                                    }
+                                                }
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        // Clip background strictly to the scrolled sheet bounds so revealed pull gap shows chevron!
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(palette.readerBg)
+                        ) {
+                            ArticleContentColumn(
+                                article = settledArticle,
+                                scrollState = scrollState,
+                                topContentPadding = contentTopPaddingDp,
+                                bottomContentPadding = contentBottomPaddingDp,
+                                preferences = preferences,
+                                readerFontFamily = readerFontFamily,
+                                bodyTextStyle = bodyTextStyle,
+                                headlineTextStyle = headlineTextStyle,
+                                bitmapLoader = bitmapLoader
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (outArt != null && activeDirection == -1) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = sheetProgress.value
+                            translationY = size.height * p
+                        }
+                        .drawWithContent {
+                            val p = sheetProgress.value
+                            if (p in 0.005f..0.995f) {
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.13f * (1f - p))),
+                                        startY = -shadowHeightPx,
+                                        endY = 0f
+                                    ),
+                                    topLeft = Offset(0f, -shadowHeightPx),
+                                    size = Size(size.width, shadowHeightPx)
+                                )
+                            }
+                            drawContent()
+                        }
+                        .background(palette.readerBg)
+                ) {
+                    StaticArticleSheetBody(
+                        article = outArt,
+                        initialScrollY = outgoingLastScrollY,
+                        topContentPadding = contentTopPaddingDp,
+                        bottomContentPadding = contentBottomPaddingDp,
+                        preferences = preferences,
+                        readerFontFamily = readerFontFamily,
+                        bodyTextStyle = bodyTextStyle,
+                        headlineTextStyle = headlineTextStyle,
+                        bitmapLoader = bitmapLoader
+                    )
+                }
+            }
+        }
+
+        // ====================================================================
+        // Clean Status-Bar Paper Cap (always keeps clock/battery legible like Photo 2!)
+        // ====================================================================
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(statusTopDp)
+                .background(palette.readerBg)
+        )
+
+        // ====================================================================
+        // Auto-Hiding Floating Top Toolbar (`×`  |  `···`  |  `Share [↑]`)
+        // ====================================================================
+        if (barHideProgress < 0.995f) {
             Column(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        translationY = -topSlideDistancePx * barHideProgress
+                        alpha = (1f - barHideProgress * 1.15f).coerceIn(0f, 1f)
+                    }
                     .background(palette.readerBg)
                     .statusBarsPadding()
             ) {
-                // Quiet 3-button Top Bar: `×`  |  `···`  |  `Share [↑]`
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(topToolbarHeightDp)
                         .padding(horizontal = 12.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onClose),
+                            .clickable(enabled = !effectiveBarsHidden, onClick = onClose),
                         contentAlignment = Alignment.Center
                     ) {
                         MonochromeCloseGlyph(
                             tint = palette.secondaryInk,
-                            size = 19.dp
+                            size = 23.dp
                         )
                     }
 
@@ -249,22 +721,22 @@ fun ArticleReaderScreen(
                             .align(Alignment.Center)
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (showMorePanel) palette.elevatedBg else Color.Transparent)
-                            .clickable { showMorePanel = !showMorePanel }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .clickable(enabled = !effectiveBarsHidden) { showMorePanel = !showMorePanel }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         MonochromeMoreDotsGlyph(
                             tint = palette.secondaryInk,
-                            size = 22.dp
+                            size = 25.dp
                         )
                     }
 
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
-                            .clickable {
+                            .clickable(enabled = !effectiveBarsHidden) {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_SUBJECT, article.title)
@@ -279,7 +751,7 @@ fun ArticleReaderScreen(
                     ) {
                         MonochromeShareGlyph(
                             tint = palette.secondaryInk,
-                            size = 20.dp
+                            size = 24.dp
                         )
                     }
                 }
@@ -292,7 +764,7 @@ fun ArticleReaderScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(palette.elevatedBg.copy(alpha = 0.65f))
+                            .background(palette.elevatedBg.copy(alpha = 0.94f))
                     ) {
                         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                         Row(
@@ -411,7 +883,7 @@ fun ArticleReaderScreen(
                                         }
                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
-                                    MonochromeExternalWebGlyph(tint = palette.secondaryInk, size = 16.dp)
+                                    MonochromeExternalWebGlyph(tint = palette.secondaryInk, size = 18.dp)
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = "Browser",
@@ -426,11 +898,20 @@ fun ArticleReaderScreen(
                     }
                 }
             }
-        },
-        bottomBar = {
+        }
+
+        // ====================================================================
+        // Auto-Hiding Floating Bottom Thumb Bar (`○` | `☆` | `⌄` | `≡` | `BR`)
+        // ====================================================================
+        if (barHideProgress < 0.995f) {
             Column(
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        translationY = bottomSlideDistancePx * barHideProgress
+                        alpha = (1f - barHideProgress * 1.15f).coerceIn(0f, 1f)
+                    }
                     .background(palette.readerBg)
                     .navigationBarsPadding()
             ) {
@@ -438,46 +919,45 @@ fun ArticleReaderScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(bottomToolbarHeightDp)
                         .padding(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onToggleRead),
+                            .clickable(enabled = !effectiveBarsHidden, onClick = onToggleRead),
                         contentAlignment = Alignment.Center
                     ) {
                         MonochromeRingGlyph(
                             filled = article.isUnread,
                             tint = palette.secondaryInk,
-                            size = 19.dp
+                            size = 23.dp
                         )
                     }
 
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
-                            .clickable(onClick = onToggleStar),
+                            .clickable(enabled = !effectiveBarsHidden, onClick = onToggleStar),
                         contentAlignment = Alignment.Center
                     ) {
                         MonochromeStarGlyph(
                             filled = article.isStarred,
                             tint = palette.secondaryInk,
-                            size = 21.dp
+                            size = 25.dp
                         )
                     }
 
-                    // 3. `⌄` Next Article full-sheet GPU glide
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
                             .clickable(
-                                enabled = hasNextArticle && outgoingArticle == null,
+                                enabled = !effectiveBarsHidden && hasNextArticle && outgoingArticle == null,
                                 onClick = {
                                     pendingDirection = 1
                                     pendingReleaseFraction = 0f
@@ -488,29 +968,29 @@ fun ArticleReaderScreen(
                     ) {
                         MonochromeChevronDownGlyph(
                             tint = if (hasNextArticle) palette.secondaryInk else palette.hairline,
-                            size = 20.dp
+                            size = 24.dp
                         )
                     }
 
                     val fullTextActive = !article.fullContentHtml.isNullOrBlank()
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(46.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (fullTextActive) palette.elevatedBg else Color.Transparent)
-                            .clickable(onClick = onToggleFullText),
+                            .clickable(enabled = !effectiveBarsHidden, onClick = onToggleFullText),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isExtractingFullText) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 1.7.dp,
+                                modifier = Modifier.size(19.dp),
+                                strokeWidth = 1.9.dp,
                                 color = palette.secondaryInk
                             )
                         } else {
                             MonochromeLinesGlyph(
                                 tint = palette.secondaryInk,
-                                size = 19.dp
+                                size = 23.dp
                             )
                         }
                     }
@@ -520,7 +1000,7 @@ fun ArticleReaderScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (brOn) palette.elevatedBg else Color.Transparent)
-                            .clickable(onClick = onToggleBionicReading)
+                            .clickable(enabled = !effectiveBarsHidden, onClick = onToggleBionicReading)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -533,336 +1013,6 @@ fun ArticleReaderScreen(
                 }
             }
         }
-    ) { innerPadding ->
-        val shadowHeightPx = with(density) { 18.dp.toPx() }
-        val pullThresholdPx = with(density) { 72.dp.toPx() }
-        val maxPullDampedPx = with(density) { 148.dp.toPx() }
-
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .clip(RoundedCornerShape(0.dp))
-                .background(palette.readerBg)
-        ) {
-            val containerHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
-            val outArt = outgoingArticle
-
-            if (outArt != null && activeDirection == 1) {
-                // Direction +1 (Next): Outgoing sheet sits underneath, parallax-receding upward (-30%)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val p = sheetProgress.value
-                            translationY = -size.height * 0.30f * p
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            val p = sheetProgress.value
-                            drawRect(Color.Black.copy(alpha = 0.09f * p))
-                        }
-                ) {
-                    StaticArticleSheetBody(
-                        article = outArt,
-                        initialScrollY = outgoingLastScrollY,
-                        preferences = preferences,
-                        readerFontFamily = readerFontFamily,
-                        bodyTextStyle = bodyTextStyle,
-                        headlineTextStyle = headlineTextStyle,
-                        bitmapLoader = bitmapLoader
-                    )
-                }
-            }
-
-            // Active / Incoming Settled Sheet (interactive pull-down for Previous & pull-up for Next!)
-            key(settledArticle.id) {
-                val scrollState = rememberScrollState()
-                LaunchedEffect(scrollState) {
-                    activeScrollRef = scrollState
-                }
-
-                val pullOffsetAnim = remember { Animatable(0f) }
-                var rawPullPx by remember { mutableFloatStateOf(0f) }
-                var crossedHapticThreshold by remember { mutableStateOf(false) }
-
-                val latestPrev by rememberUpdatedState(previousArticle)
-                val latestNext by rememberUpdatedState(nextArticle)
-                val latestOnPrev by rememberUpdatedState(onPreviousArticle)
-                val latestOnNext by rememberUpdatedState(onNextArticle)
-
-                val pullConnection = remember(scrollState) {
-                    object : NestedScrollConnection {
-                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                            if (rawPullPx > 0f && available.y < 0f) {
-                                val nextRaw = (rawPullPx + available.y / 0.52f).coerceAtLeast(0f)
-                                val consumedY = available.y
-                                rawPullPx = nextRaw
-                                val damped = (rawPullPx * 0.52f).coerceAtMost(maxPullDampedPx)
-                                if (damped < pullThresholdPx) crossedHapticThreshold = false
-                                coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
-                                return Offset(0f, consumedY)
-                            }
-                            if (rawPullPx < 0f && available.y > 0f) {
-                                val nextRaw = (rawPullPx + available.y / 0.52f).coerceAtMost(0f)
-                                val consumedY = available.y
-                                rawPullPx = nextRaw
-                                val damped = (rawPullPx * 0.52f).coerceAtLeast(-maxPullDampedPx)
-                                if (abs(damped) < pullThresholdPx) crossedHapticThreshold = false
-                                coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
-                                return Offset(0f, consumedY)
-                            }
-                            return Offset.Zero
-                        }
-
-                        override fun onPostScroll(
-                            consumed: Offset,
-                            available: Offset,
-                            source: NestedScrollSource
-                        ): Offset {
-                            if (source != NestedScrollSource.UserInput || outgoingArticle != null) {
-                                return Offset.Zero
-                            }
-                            // Top pull-down -> Previous Article
-                            if (available.y > 0f && scrollState.value == 0 && latestPrev != null) {
-                                rawPullPx += available.y
-                                val damped = (rawPullPx * 0.52f).coerceAtMost(maxPullDampedPx)
-                                if (damped >= pullThresholdPx && !crossedHapticThreshold) {
-                                    crossedHapticThreshold = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                }
-                                coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
-                                return Offset(0f, available.y)
-                            }
-                            // Bottom pull-up -> Next Article
-                            if (available.y < 0f && !scrollState.canScrollForward && latestNext != null) {
-                                rawPullPx += available.y
-                                val damped = (rawPullPx * 0.52f).coerceAtLeast(-maxPullDampedPx)
-                                if (abs(damped) >= pullThresholdPx && !crossedHapticThreshold) {
-                                    crossedHapticThreshold = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                }
-                                coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
-                                return Offset(0f, available.y)
-                            }
-                            return Offset.Zero
-                        }
-
-                        override suspend fun onPreFling(available: Velocity): Velocity {
-                            val currentDamped = pullOffsetAnim.value
-                            rawPullPx = 0f
-                            crossedHapticThreshold = false
-
-                            if (currentDamped >= pullThresholdPx && latestPrev != null) {
-                                pendingDirection = -1
-                                pendingReleaseFraction = (currentDamped / containerHeightPx).coerceIn(0.04f, 0.45f)
-                                pullOffsetAnim.snapTo(0f)
-                                latestOnPrev()
-                                return available
-                            }
-                            if (currentDamped <= -pullThresholdPx && latestNext != null) {
-                                pendingDirection = 1
-                                pendingReleaseFraction = (abs(currentDamped) / containerHeightPx).coerceIn(0.04f, 0.42f)
-                                pullOffsetAnim.snapTo(0f)
-                                latestOnNext()
-                                return available
-                            }
-                            if (abs(currentDamped) > 0.5f) {
-                                pullOffsetAnim.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = spring(dampingRatio = 1f, stiffness = 480f)
-                                )
-                                return available
-                            }
-                            return Velocity.Zero
-                        }
-                    }
-                }
-
-                // Safety net if touch is cancelled by an external gesture without fling dispatch
-                LaunchedEffect(scrollState.isScrollInProgress) {
-                    if (!scrollState.isScrollInProgress && abs(pullOffsetAnim.value) > 0.5f && rawPullPx == 0f) {
-                        pullOffsetAnim.animateTo(0f, spring(dampingRatio = 1f, stiffness = 480f))
-                    }
-                }
-
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Top Pull-Down Indicator ("↑ 上一篇 · <Previous Title>") revealed behind pulled sheet
-                    val curPull = pullOffsetAnim.value
-                    if (curPull > 2f && previousArticle != null) {
-                        val ready = curPull >= pullThresholdPx
-                        val arrowRot by animateFloatAsState(
-                            targetValue = if (ready) 0f else 180f,
-                            animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
-                            label = "prev_pull_arrow"
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(with(density) { curPull.toDp() })
-                                .padding(horizontal = 24.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(modifier = Modifier.rotate(arrowRot)) {
-                                    MonochromeChevronDownGlyph(
-                                        tint = if (ready) palette.primaryInk else palette.mutedInk,
-                                        size = 15.dp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (ready) "松手回到上一篇" else "下拉回到上一篇",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (ready) palette.primaryInk else palette.mutedInk
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = previousArticle.title,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.secondaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    // Bottom Pull-Up Indicator ("↓ 下一篇 · <Next Title>") revealed below pulled sheet
-                    if (curPull < -2f && nextArticle != null) {
-                        val ready = abs(curPull) >= pullThresholdPx
-                        val arrowRot by animateFloatAsState(
-                            targetValue = if (ready) 180f else 0f,
-                            animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
-                            label = "next_pull_arrow"
-                        )
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(with(density) { abs(curPull).toDp() })
-                                .padding(horizontal = 24.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(modifier = Modifier.rotate(arrowRot)) {
-                                    MonochromeChevronDownGlyph(
-                                        tint = if (ready) palette.primaryInk else palette.mutedInk,
-                                        size = 15.dp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (ready) "松手阅读下一篇" else "上拉阅读下一篇",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (ready) palette.primaryInk else palette.mutedInk
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = nextArticle.title,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.secondaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    // Main Active Article Sheet (animated strictly via GPU graphicsLayer!)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val p = sheetProgress.value
-                                val sheetTransY = if (outArt != null) {
-                                    if (activeDirection == 1) {
-                                        // Rising from bottom (+H -> 0)
-                                        size.height * (1f - p)
-                                    } else {
-                                        // Parallax rising from underneath (-0.28H -> 0)
-                                        -size.height * 0.28f * (1f - p)
-                                    }
-                                } else {
-                                    0f
-                                }
-                                translationY = sheetTransY + pullOffsetAnim.value
-                            }
-                            .drawWithContent {
-                                val p = sheetProgress.value
-                                if (outArt != null && activeDirection == 1 && p in 0.005f..0.995f) {
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.12f * p)),
-                                            startY = -shadowHeightPx,
-                                            endY = 0f
-                                        ),
-                                        topLeft = Offset(0f, -shadowHeightPx),
-                                        size = Size(size.width, shadowHeightPx)
-                                    )
-                                }
-                                drawContent()
-                                if (outArt != null && activeDirection == -1 && p < 0.999f) {
-                                    drawRect(Color.Black.copy(alpha = 0.09f * (1f - p)))
-                                }
-                            }
-                            .background(palette.readerBg)
-                            .nestedScroll(pullConnection)
-                    ) {
-                        ArticleContentColumn(
-                            article = settledArticle,
-                            scrollState = scrollState,
-                            preferences = preferences,
-                            readerFontFamily = readerFontFamily,
-                            bodyTextStyle = bodyTextStyle,
-                            headlineTextStyle = headlineTextStyle,
-                            bitmapLoader = bitmapLoader
-                        )
-                    }
-                }
-            }
-
-            if (outArt != null && activeDirection == -1) {
-                // Direction -1 (Previous): Outgoing sheet sits ON TOP and finishes dropping down (+H)
-                // seamlessly from the exact vertical offset where the user released their thumb!
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val p = sheetProgress.value
-                            translationY = size.height * p
-                        }
-                        .drawWithContent {
-                            val p = sheetProgress.value
-                            if (p in 0.005f..0.995f) {
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.13f * (1f - p))),
-                                        startY = -shadowHeightPx,
-                                        endY = 0f
-                                    ),
-                                    topLeft = Offset(0f, -shadowHeightPx),
-                                    size = Size(size.width, shadowHeightPx)
-                                )
-                            }
-                            drawContent()
-                        }
-                        .background(palette.readerBg)
-                ) {
-                    StaticArticleSheetBody(
-                        article = outArt,
-                        initialScrollY = outgoingLastScrollY,
-                        preferences = preferences,
-                        readerFontFamily = readerFontFamily,
-                        bodyTextStyle = bodyTextStyle,
-                        headlineTextStyle = headlineTextStyle,
-                        bitmapLoader = bitmapLoader
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -870,6 +1020,8 @@ fun ArticleReaderScreen(
 private fun StaticArticleSheetBody(
     article: ArticleItem,
     initialScrollY: Int,
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
     preferences: ReaderPreferences,
     readerFontFamily: FontFamily,
     bodyTextStyle: TextStyle,
@@ -877,21 +1029,31 @@ private fun StaticArticleSheetBody(
     bitmapLoader: RemoteBitmapLoader
 ) {
     val frozenScroll = remember(article.id) { ScrollState(initialScrollY) }
-    ArticleContentColumn(
-        article = article,
-        scrollState = frozenScroll,
-        preferences = preferences,
-        readerFontFamily = readerFontFamily,
-        bodyTextStyle = bodyTextStyle,
-        headlineTextStyle = headlineTextStyle,
-        bitmapLoader = bitmapLoader
-    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LocalReedFlowPalette.current.readerBg)
+    ) {
+        ArticleContentColumn(
+            article = article,
+            scrollState = frozenScroll,
+            topContentPadding = topContentPadding,
+            bottomContentPadding = bottomContentPadding,
+            preferences = preferences,
+            readerFontFamily = readerFontFamily,
+            bodyTextStyle = bodyTextStyle,
+            headlineTextStyle = headlineTextStyle,
+            bitmapLoader = bitmapLoader
+        )
+    }
 }
 
 @Composable
 private fun ArticleContentColumn(
     article: ArticleItem,
     scrollState: ScrollState,
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
     preferences: ReaderPreferences,
     readerFontFamily: FontFamily,
     bodyTextStyle: TextStyle,
@@ -917,7 +1079,12 @@ private fun ArticleContentColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(horizontal = 22.dp, vertical = 18.dp)
+                .padding(
+                    start = 22.dp,
+                    end = 22.dp,
+                    top = topContentPadding,
+                    bottom = bottomContentPadding
+                )
         ) {
             Text(
                 text = dateHeader,
@@ -1106,8 +1273,6 @@ private fun ArticleContentColumn(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(36.dp))
         }
     }
 }
