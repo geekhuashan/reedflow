@@ -93,60 +93,76 @@ val PureOledMonochromePalette = ReedFlowPalette(
     buttonFg = Color(0xFF000000)
 )
 
+// Register single-weight WenKai as Normal only so Compose/Skia automatically synthesizes
+// crisp bold strokes (FontSynthesis.Weight) for headings and Bionic Reading (BR) word stems.
 val BuiltInWenKaiFontFamily = FontFamily(
-    Font(resId = R.font.lxgw_wenkai_screen, weight = FontWeight.Normal),
-    Font(resId = R.font.lxgw_wenkai_screen, weight = FontWeight.Medium),
-    Font(resId = R.font.lxgw_wenkai_screen, weight = FontWeight.SemiBold),
-    Font(resId = R.font.lxgw_wenkai_screen, weight = FontWeight.Bold)
+    Font(resId = R.font.lxgw_wenkai_screen, weight = FontWeight.Normal)
 )
 
 val LocalReedFlowPalette = staticCompositionLocalOf { LightMonochromePalette }
 
 private fun buildUiTypography(uiSansFamily: FontFamily): Typography = Typography(
-    // Page headers ("ReedFlow", "中文资讯"): SemiBold 600 — never heavy 700 on CJK sans
+    // Page headers ("ReedFlow", "中文资讯"): SemiBold 600 — comfortable editorial prominence
     headlineMedium = TextStyle(
         fontFamily = uiSansFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 23.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.2).sp
+        fontSize = 27.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.3).sp
     ),
-    // Unread timeline article titles: slender Medium 500 with airy line-height
+    // Directory smart views ("Unread", "Starred", "Today") & Folder headers ("中文资讯")
+    titleLarge = TextStyle(
+        fontFamily = uiSansFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.1.sp
+    ),
+    // Unread timeline article titles: slender Medium 500 with generous legibility
     titleMedium = TextStyle(
         fontFamily = uiSansFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
-        letterSpacing = 0.2.sp
+        fontSize = 17.5.sp,
+        lineHeight = 25.sp,
+        letterSpacing = 0.15.sp
     ),
+    // Reader body baseline (LXGW WenKai has a smaller Kai glyph face, so 20.5sp reads comfortably)
     bodyLarge = TextStyle(
         fontFamily = BuiltInWenKaiFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 17.5.sp,
-        lineHeight = 32.sp,
-        letterSpacing = 0.3.sp
+        fontSize = 20.5.sp,
+        lineHeight = 36.sp,
+        letterSpacing = 0.25.sp
     ),
-    // Timeline excerpts & feed list labels
+    // Feed subscription titles & settings row titles
     bodyMedium = TextStyle(
         fontFamily = uiSansFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.5.sp,
-        lineHeight = 20.sp
+        fontSize = 16.sp,
+        lineHeight = 23.sp
     ),
+    // Timeline 2-line summary excerpts
+    bodySmall = TextStyle(
+        fontFamily = uiSansFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.5.sp,
+        lineHeight = 21.sp
+    ),
+    // Metadata, unread badges & subtitles
     labelMedium = TextStyle(
         fontFamily = uiSansFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.2.sp
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
+        letterSpacing = 0.15.sp
     ),
-    // Uppercase tracked date headers ("SATURDAY, SEPTEMBER 19, 2026")
+    // Uppercase tracked section & date headers ("FOLDERS", "TUESDAY, DECEMBER 8, 2026")
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 10.5.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 0.7.sp
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.6.sp
     )
 )
 

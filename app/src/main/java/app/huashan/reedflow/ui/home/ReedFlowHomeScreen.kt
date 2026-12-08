@@ -56,8 +56,13 @@ import app.huashan.reedflow.ui.accounts.SettingsAndSyncScreen
 import app.huashan.reedflow.ui.components.FeedFaviconBadge
 import app.huashan.reedflow.ui.components.MonochromeBottomFilterStrip
 import app.huashan.reedflow.ui.components.MonochromeCheckCircleGlyph
+import app.huashan.reedflow.ui.components.MonochromeChevronDownGlyph
+import app.huashan.reedflow.ui.components.MonochromeChevronLeftGlyph
+import app.huashan.reedflow.ui.components.MonochromeChevronRightGlyph
+import app.huashan.reedflow.ui.components.MonochromePlusGlyph
 import app.huashan.reedflow.ui.components.MonochromeRefreshGlyph
 import app.huashan.reedflow.ui.components.MonochromeSearchGlyph
+import app.huashan.reedflow.ui.components.MonochromeSettingsGlyph
 import app.huashan.reedflow.ui.components.RemoteThumbnailBox
 import app.huashan.reedflow.ui.components.SwipeableTimelineRow
 import app.huashan.reedflow.ui.reader.ArticleReaderScreen
@@ -273,39 +278,43 @@ private fun SubscriptionsDirectoryScreen(
                     .fillMaxWidth()
                     .background(palette.directoryBg)
                     .statusBarsPadding()
-                    .height(44.dp)
-                    .padding(horizontal = 16.dp),
+                    .height(48.dp)
+                    .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onRefresh),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromeRefreshGlyph(tint = palette.primaryInk, size = 17.dp)
+                    MonochromeRefreshGlyph(tint = palette.primaryInk, size = 19.dp)
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenSettings),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("⚙", fontSize = 16.sp, color = palette.primaryInk)
+                    MonochromeSettingsGlyph(
+                        tint = palette.primaryInk,
+                        size = 19.dp,
+                        surfaceBg = palette.directoryBg
+                    )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onOpenAdd),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("+", fontSize = 21.sp, fontWeight = FontWeight.Normal, color = palette.primaryInk)
+                    MonochromePlusGlyph(tint = palette.primaryInk, size = 19.dp)
                 }
             }
         },
@@ -326,16 +335,16 @@ private fun SubscriptionsDirectoryScreen(
             item(key = "header") {
                 Text(
                     text = "ReedFlow",
-                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 25.sp),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp, lineHeight = 36.sp),
                     color = palette.primaryInk
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = syncCaption,
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.mutedInk
                 )
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(20.dp))
             }
 
             // Flat Smart Views (No Card Box)
@@ -371,7 +380,7 @@ private fun SubscriptionsDirectoryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -380,10 +389,9 @@ private fun SubscriptionsDirectoryScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.mutedInk
                     )
-                    Text(
-                        text = "⌄",
-                        fontSize = 13.sp,
-                        color = palette.mutedInk
+                    MonochromeChevronDownGlyph(
+                        tint = palette.mutedInk,
+                        size = 14.dp
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -430,15 +438,15 @@ private fun FlatDirectoryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+            .padding(horizontal = 4.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Normal,
             color = palette.primaryInk
         )
@@ -462,9 +470,9 @@ private fun FlatFolderHeaderRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onOpenFolder)
-            .padding(vertical = 8.dp, horizontal = 2.dp),
+            .padding(vertical = 10.dp, horizontal = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -474,21 +482,21 @@ private fun FlatFolderHeaderRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(22.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .clickable(onClick = onToggleExpand),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (isCollapsed) "›" else "⌄",
-                    fontSize = 14.sp,
-                    color = palette.secondaryInk
-                )
+                if (isCollapsed) {
+                    MonochromeChevronRightGlyph(tint = palette.secondaryInk, size = 15.dp)
+                } else {
+                    MonochromeChevronDownGlyph(tint = palette.secondaryInk, size = 15.dp)
+                }
             }
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = group.title,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Medium,
                 color = palette.primaryInk,
                 maxLines = 1,
@@ -514,9 +522,9 @@ private fun FlatFeedChildRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
-            .padding(start = 26.dp, end = 2.dp, top = 7.dp, bottom = 7.dp),
+            .padding(start = 30.dp, end = 2.dp, top = 8.5.dp, bottom = 8.5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -528,9 +536,9 @@ private fun FlatFeedChildRow(
                 title = feed.title,
                 iconUrl = feed.iconUrl,
                 loader = bitmapLoader,
-                size = 16.dp
+                size = 20.dp
             )
-            Spacer(modifier = Modifier.width(9.dp))
+            Spacer(modifier = Modifier.width(11.dp))
             Text(
                 text = feed.title,
                 style = MaterialTheme.typography.bodyMedium,
@@ -593,51 +601,51 @@ private fun DateGroupedTimelineScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
-                        .padding(horizontal = 14.dp),
+                        .height(48.dp)
+                        .padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onBack),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("‹", fontSize = 22.sp, color = palette.primaryInk)
+                        MonochromeChevronLeftGlyph(tint = palette.primaryInk, size = 20.dp)
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(onClick = onRefresh),
                             contentAlignment = Alignment.Center
                         ) {
-                            MonochromeRefreshGlyph(tint = palette.primaryInk, size = 17.dp)
+                            MonochromeRefreshGlyph(tint = palette.primaryInk, size = 19.dp)
                         }
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(onClick = onMarkAllRead),
                             contentAlignment = Alignment.Center
                         ) {
-                            MonochromeCheckCircleGlyph(tint = palette.primaryInk, size = 18.dp)
+                            MonochromeCheckCircleGlyph(tint = palette.primaryInk, size = 20.dp)
                         }
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(onClick = onToggleSearch),
                             contentAlignment = Alignment.Center
                         ) {
-                            MonochromeSearchGlyph(tint = palette.primaryInk, size = 17.dp)
+                            MonochromeSearchGlyph(tint = palette.primaryInk, size = 19.dp)
                         }
                     }
                 }
@@ -647,20 +655,20 @@ private fun DateGroupedTimelineScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(palette.inputBg)
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         BasicTextField(
                             value = state.searchQuery,
                             onValueChange = onSearchQueryChange,
                             singleLine = true,
-                            textStyle = TextStyle(color = palette.primaryInk, fontSize = 14.sp),
+                            textStyle = TextStyle(color = palette.primaryInk, fontSize = 15.5.sp),
                             cursorBrush = SolidColor(palette.primaryInk),
                             modifier = Modifier.fillMaxWidth(),
                             decorationBox = { inner ->
                                 if (state.searchQuery.isEmpty()) {
-                                    Text("Search articles…", fontSize = 14.sp, color = palette.mutedInk)
+                                    Text("Search articles…", fontSize = 15.5.sp, color = palette.mutedInk)
                                 }
                                 inner()
                             }
@@ -780,11 +788,11 @@ private fun TimelineArticleRowContent(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.Top
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            // Top metadata row: 16dp Favicon + Feed Title + Star/Unread + Timestamp
+            // Top metadata row: 18dp Favicon + Feed Title + Star/Unread + Timestamp
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -793,17 +801,17 @@ private fun TimelineArticleRowContent(
                     title = article.feedTitle,
                     iconUrl = article.feedIconUrl,
                     loader = bitmapLoader,
-                    size = 15.dp
+                    size = 18.dp
                 )
-                Spacer(modifier = Modifier.width(7.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 if (article.isUnread) {
                     Box(
                         modifier = Modifier
-                            .size(5.5.dp)
+                            .size(6.5.dp)
                             .clip(CircleShape)
                             .background(palette.primaryInk)
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                 }
                 Text(
                     text = buildString {
@@ -824,7 +832,7 @@ private fun TimelineArticleRowContent(
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(7.dp))
 
             // Slender Medium 500 Title (Unread = primaryInk Medium, Read = secondaryInk Normal)
             Text(
@@ -838,10 +846,10 @@ private fun TimelineArticleRowContent(
             )
 
             if (article.summary.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
                 Text(
                     text = article.summary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedInk,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -850,13 +858,13 @@ private fun TimelineArticleRowContent(
         }
 
         if (!article.thumbnailUrl.isNullOrBlank()) {
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(14.dp))
             Box(modifier = Modifier.padding(top = 4.dp)) {
                 RemoteThumbnailBox(
                     imageUrl = article.thumbnailUrl,
                     loader = bitmapLoader,
-                    size = 56.dp,
-                    cornerRadius = 4.dp
+                    size = 66.dp,
+                    cornerRadius = 6.dp
                 )
             }
         }

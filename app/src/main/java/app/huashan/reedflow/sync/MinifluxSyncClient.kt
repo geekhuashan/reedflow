@@ -12,7 +12,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URI
+import java.util.Base64
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 data class MinifluxRemoteFeed(
     val remoteId: String,
@@ -45,7 +49,10 @@ data class MinifluxSyncSnapshot(
     val completeUnreadSnapshot: Boolean
 )
 
-class MinifluxSyncClient(private val httpClient: OkHttpClient) {
+class MinifluxSyncClient(
+    private val httpClient: OkHttpClient,
+    private val iconCacheDir: File? = null
+) {
 
     fun normalizeBaseUrl(rawUrl: String): String {
         var clean = rawUrl.trim().trimEnd('/')
@@ -315,10 +322,10 @@ class MinifluxSyncClient(private val httpClient: OkHttpClient) {
         credentialValue: String
     ): List<MinifluxRemoteFeed> {
         val req = authorizedBuilder("$base/v1/feeds", authMode, username, credentialValue).get().build()
+        val rawEntries = mutableListOf<Pair<MinifluxRemoteFeed, Long>>()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("Miniflux feeds HTTP ${resp.code}")
             val arr = JSONArray(resp.body?.string().orEmpty())
-            val out = mutableListOf<MinifluxRemoteFeed>()
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val id = obj.optLong("id").toString()
@@ -326,8 +333,9 @@ class MinifluxSyncClient(private val httpClient: OkHttpClient) {
                 val feedUrl = obj.optString("feed_url")
                 val catTitle = obj.optJSONObject("category")?.optString("title").orEmpty()
                     .ifBlank { "Subscriptions" }
+                val iconId = obj.optJSONObject("icon")?.optLong("icon_id", 0L) ?: 0L
                 val originFavicon = deriveOriginFaviconUrl(siteUrl.ifBlank { feedUrl })
-                out += MinifluxRemoteFeed(
+                val feed = MinifluxRemoteFeed(
                     remoteId = id,
                     folderTitle = catTitle,
                     title = obj.optString("title").ifBlank { feedUrl },
@@ -335,9 +343,78 @@ class MinifluxSyncClient(private val httpClient: OkHttpClient) {
                     siteUrl = siteUrl,
                     iconUrl = originFavicon
                 )
+                rawEntries += feed to iconId
             }
-            return out
         }
+
+        val dir = iconCacheDir?.apply { mkdirs() } ?: return rawEntries.map { it.first }
+        val pool = Executors.newFixedThreadPool(4)
+        return try {
+            val tasks = rawEntries.map { (feed, iconId) ->
+                Callable {
+                    if (iconId > 0L) {
+                        val cachedUri = resolveOrFetchMinifluxIcon(
+                            dir = dir,
+                            base = base,
+                            feedId = feed.remoteId,
+                            iconId = iconId,
+                            authMode = authMode,
+                            username = username,
+                            credentialValue = credentialValue
+                        )
+                        if (!cachedUri.isNullOrBlank()) feed.copy(iconUrl = cachedUri) else feed
+                    } else {
+                        feed
+                    }
+                }
+            }
+            pool.invokeAll(tasks).map { it.get() }
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    private fun resolveOrFetchMinifluxIcon(
+        dir: File,
+        base: String,
+        feedId: String,
+        iconId: Long,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String
+    ): String? {
+        val target = File(dir, "mf_icon_$iconId.bin")
+        if (target.isFile && target.length() > 16L) {
+            return target.toURI().toString()
+        }
+        val svgMarker = File(dir, "mf_icon_${iconId}.svg_skip")
+        if (svgMarker.isFile) return null
+
+        return runCatching {
+            val req = authorizedBuilder("$base/v1/feeds/$feedId/icon", authMode, username, credentialValue)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val rawData = obj.optString("data")
+                val mimeType = obj.optString("mime_type")
+                val bytes = decodeMinifluxIconPayload(rawData, mimeType)
+                if (bytes == null) {
+                    if (mimeType.contains("svg", ignoreCase = true) || rawData.contains("image/svg", ignoreCase = true)) {
+                        runCatching { svgMarker.writeText("svg") }
+                    }
+                    return@use null
+                }
+                val tmp = File(dir, "mf_icon_${iconId}.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                target.toURI().toString()
+            }
+        }.getOrNull()
     }
 
     private fun getJsonObject(
@@ -423,6 +500,27 @@ class MinifluxSyncClient(private val httpClient: OkHttpClient) {
                 val scheme = uri.scheme ?: "https"
                 "$scheme://$host/favicon.ico"
             }.getOrDefault("")
+        }
+
+        /**
+         * Decodes Miniflux `/v1/feeds/{id}/icon` `data` string (`image/png;base64,iVBOR...`).
+         * Returns null for SVG XML payloads since Android BitmapFactory only decodes raster formats.
+         */
+        fun decodeMinifluxIconPayload(rawData: String, mimeType: String = ""): ByteArray? {
+            if (rawData.isBlank()) return null
+            if (mimeType.contains("svg", ignoreCase = true) || rawData.startsWith("image/svg", ignoreCase = true)) {
+                return null
+            }
+            val b64 = rawData.substringAfter("base64,", rawData).trim()
+            if (b64.isEmpty()) return null
+            val bytes = runCatching { Base64.getMimeDecoder().decode(b64) }.getOrNull() ?: return null
+            if (bytes.size < 16) return null
+            // Reject raw XML/SVG text disguised under generic mime types
+            val headAscii = String(bytes, 0, minOf(bytes.size, 32), Charsets.ISO_8859_1).trimStart()
+            if (headAscii.startsWith("<svg", ignoreCase = true) || headAscii.startsWith("<?xml", ignoreCase = true)) {
+                return null
+            }
+            return bytes
         }
     }
 }

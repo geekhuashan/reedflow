@@ -11,8 +11,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,9 +55,14 @@ import app.huashan.reedflow.engine.HtmlArticleParser
 import app.huashan.reedflow.model.ArticleItem
 import app.huashan.reedflow.model.ReaderPreferences
 import app.huashan.reedflow.ui.RemoteBitmapLoader
+import app.huashan.reedflow.ui.components.FeedFaviconBadge
 import app.huashan.reedflow.ui.components.FullWidthRemoteImage
+import app.huashan.reedflow.ui.components.MonochromeChevronDownGlyph
+import app.huashan.reedflow.ui.components.MonochromeCloseGlyph
+import app.huashan.reedflow.ui.components.MonochromeExternalWebGlyph
 import app.huashan.reedflow.ui.components.MonochromeLinesGlyph
 import app.huashan.reedflow.ui.components.MonochromeRingGlyph
+import app.huashan.reedflow.ui.components.MonochromeShareGlyph
 import app.huashan.reedflow.ui.components.MonochromeStarGlyph
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
@@ -112,7 +119,7 @@ fun ArticleReaderScreen(
         fontFamily = readerFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = preferences.readerFontSizeSp.sp,
-        lineHeight = (preferences.readerFontSizeSp * 1.86f).sp,
+        lineHeight = (preferences.readerFontSizeSp * 1.82f).sp,
         letterSpacing = 0.25.sp,
         color = palette.bodyInk
     )
@@ -120,8 +127,8 @@ fun ArticleReaderScreen(
     val headlineTextStyle = TextStyle(
         fontFamily = readerFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = (preferences.readerFontSizeSp + 7f).sp,
-        lineHeight = ((preferences.readerFontSizeSp + 7f) * 1.38f).sp,
+        fontSize = (preferences.readerFontSizeSp + 6.5f).sp,
+        lineHeight = ((preferences.readerFontSizeSp + 6.5f) * 1.36f).sp,
         color = palette.primaryInk
     )
 
@@ -134,26 +141,25 @@ fun ArticleReaderScreen(
                     .background(palette.readerBg)
                     .statusBarsPadding()
             ) {
-                // Minimal Top Monochrome Toolbar: ×  |  Aa  ○  ☆  BR  ☰
+                // Minimal Top Monochrome Toolbar matching Reeder 5: ×  |  Aa  ○  ☆  BR  ≡
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(50.dp)
                         .padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onClose),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "✕",
-                            fontSize = 16.sp,
-                            color = palette.primaryInk
+                        MonochromeCloseGlyph(
+                            tint = palette.primaryInk,
+                            size = 19.dp
                         )
                     }
 
@@ -164,16 +170,17 @@ fun ArticleReaderScreen(
                         // Aa Typography Strip Toggle
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(7.dp))
                                 .background(if (showTypographyBar) palette.elevatedBg else Color.Transparent)
                                 .clickable { showTypographyBar = !showTypographyBar }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                .padding(horizontal = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "Aa",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 color = palette.primaryInk
                             )
                         }
@@ -181,77 +188,73 @@ fun ArticleReaderScreen(
                         // 1. ○ Unread Toggle
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(5.dp))
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(7.dp))
                                 .clickable(onClick = onToggleRead),
                             contentAlignment = Alignment.Center
                         ) {
                             MonochromeRingGlyph(
                                 filled = article.isUnread,
                                 tint = palette.primaryInk,
-                                size = 17.dp
+                                size = 18.dp
                             )
                         }
 
                         // 2. ☆ Star Toggle
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(5.dp))
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(7.dp))
                                 .clickable(onClick = onToggleStar),
                             contentAlignment = Alignment.Center
                         ) {
                             MonochromeStarGlyph(
                                 filled = article.isStarred,
                                 tint = palette.primaryInk,
-                                size = 18.dp
+                                size = 19.dp
                             )
                         }
 
-                        // 3. BR Bionic Reading Toggle
+                        // 3. BR Bionic Reading Toggle (borderless Reeder-style glyph; subtle pill when active)
                         val brOn = preferences.bionicReadingEnabled
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(7.dp))
                                 .background(if (brOn) palette.elevatedBg else Color.Transparent)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (brOn) palette.primaryInk else palette.hairline,
-                                    shape = RoundedCornerShape(5.dp)
-                                )
                                 .clickable(onClick = onToggleBionicReading)
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                                .padding(horizontal = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "BR",
-                                fontSize = 11.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = palette.primaryInk,
-                                letterSpacing = 0.4.sp
+                                color = if (brOn) palette.primaryInk else palette.secondaryInk,
+                                letterSpacing = 0.5.sp
                             )
                         }
 
-                        // 4. ☰ Full-Text Readability / Miniflux fetch-content Toggle
+                        // 4. ≡ Full-Text Readability / Miniflux fetch-content Toggle
                         val fullTextActive = !article.fullContentHtml.isNullOrBlank()
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(5.dp))
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(7.dp))
                                 .background(if (fullTextActive) palette.elevatedBg else Color.Transparent)
                                 .clickable(onClick = onToggleFullText),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isExtractingFullText) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(15.dp),
-                                    strokeWidth = 1.6.dp,
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 1.7.dp,
                                     color = palette.primaryInk
                                 )
                             } else {
                                 MonochromeLinesGlyph(
                                     tint = palette.primaryInk,
-                                    size = 17.dp
+                                    size = 18.dp
                                 )
                             }
                         }
@@ -289,14 +292,14 @@ fun ArticleReaderScreen(
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
+                                            .clip(RoundedCornerShape(6.dp))
                                             .background(if (selected) palette.elevatedBg else Color.Transparent)
                                             .clickable { onSelectFont(choice) }
-                                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                                            .padding(horizontal = 11.dp, vertical = 6.dp)
                                     ) {
                                         Text(
                                             text = label,
-                                            fontSize = 12.sp,
+                                            fontSize = 14.sp,
                                             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                             color = if (selected) palette.primaryInk else palette.secondaryInk
                                         )
@@ -312,25 +315,27 @@ fun ArticleReaderScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(palette.elevatedBg)
                                         .clickable { onStepFontSize(-1f) }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
-                                    Text("A-", fontSize = 12.sp, color = palette.secondaryInk)
+                                    Text("A-", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.primaryInk)
                                 }
                                 Text(
                                     text = String.format(Locale.US, "%.1f", preferences.readerFontSizeSp),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = palette.primaryInk
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(palette.elevatedBg)
                                         .clickable { onStepFontSize(1f) }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
-                                    Text("A+", fontSize = 12.sp, color = palette.secondaryInk)
+                                    Text("A+", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.primaryInk)
                                 }
                             }
                         }
@@ -339,7 +344,7 @@ fun ArticleReaderScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -352,14 +357,14 @@ fun ArticleReaderScreen(
                                 val active = preferences.appearanceMode == mode
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
+                                        .clip(RoundedCornerShape(6.dp))
                                         .background(if (active) palette.elevatedBg else Color.Transparent)
                                         .clickable { onSelectAppearance(mode) }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
                                     Text(
                                         text = mode.label,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                                         color = if (active) palette.primaryInk else palette.mutedInk
                                     )
@@ -382,17 +387,15 @@ fun ArticleReaderScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(50.dp)
                         .padding(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Open Web ↗",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.mutedInk,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .clickable(enabled = article.articleUrl.isNotBlank()) {
                                 runCatching {
                                     context.startActivity(
@@ -400,29 +403,37 @@ fun ArticleReaderScreen(
                                     )
                                 }
                             }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = hasNextArticle, onClick = onNextArticle)
-                            .padding(horizontal = 18.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
+                        MonochromeExternalWebGlyph(
+                            tint = palette.secondaryInk,
+                            size = 18.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "⌄",
-                            fontSize = 18.sp,
-                            color = if (hasNextArticle) palette.primaryInk else palette.hairline
+                            text = "Web",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.secondaryInk
                         )
                     }
 
-                    Text(
-                        text = "Share",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.mutedInk,
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = hasNextArticle, onClick = onNextArticle),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MonochromeChevronDownGlyph(
+                            tint = if (hasNextArticle) palette.primaryInk else palette.hairline,
+                            size = 20.dp
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
                             .clickable {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
@@ -434,8 +445,19 @@ fun ArticleReaderScreen(
                                 }
                                 context.startActivity(Intent.createChooser(sendIntent, "Share Article"))
                             }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        MonochromeShareGlyph(
+                            tint = palette.secondaryInk,
+                            size = 18.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Share",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.secondaryInk
+                        )
+                    }
                 }
             }
         }
@@ -463,19 +485,29 @@ fun ArticleReaderScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Two-line subtle muted byline (Author + Feed Source)
+                // Two-line subtle muted byline (Author + Feed Icon & Source)
                 if (article.author.isNotBlank()) {
                     Text(
                         text = article.author,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.5.sp),
                         color = palette.secondaryInk
                     )
+                    Spacer(modifier = Modifier.height(3.dp))
                 }
-                Text(
-                    text = "${article.feedTitle} · ${article.readingMinutes} min read",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.mutedInk
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FeedFaviconBadge(
+                        title = article.feedTitle,
+                        iconUrl = article.feedIconUrl,
+                        loader = bitmapLoader,
+                        size = 17.dp
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = "${article.feedTitle} · ${article.readingMinutes} min read",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp),
+                        color = palette.mutedInk
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(18.dp))
                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -512,12 +544,14 @@ fun ArticleReaderScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
                                     .padding(vertical = 4.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .width(2.dp)
-                                        .height(52.dp)
+                                        .width(2.5.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(2.dp))
                                         .background(palette.mutedInk)
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
@@ -563,8 +597,8 @@ fun ArticleReaderScreen(
                                     text = block.code,
                                     style = TextStyle(
                                         fontFamily = FontFamily.Monospace,
-                                        fontSize = 13.sp,
-                                        lineHeight = 20.sp,
+                                        fontSize = 14.5.sp,
+                                        lineHeight = 22.sp,
                                         color = palette.bodyInk
                                     )
                                 )

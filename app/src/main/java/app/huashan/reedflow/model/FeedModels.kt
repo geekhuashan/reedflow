@@ -122,7 +122,7 @@ data class ArticleItem(
 data class ReaderPreferences(
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val readerFontChoice: ReaderFontChoice = ReaderFontChoice.LXGW_WENKAI,
-    val readerFontSizeSp: Float = 17.5f,
+    val readerFontSizeSp: Float = 20.5f,
     val bionicReadingEnabled: Boolean = false,
     val autoFullTextEnabled: Boolean = false,
     val syncChangedContent: Boolean = true,

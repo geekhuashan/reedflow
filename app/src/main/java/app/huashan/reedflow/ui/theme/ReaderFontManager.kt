@@ -104,11 +104,9 @@ class ReaderFontManager(
                 loadedFamilies[choice]?.let { return it }
                 val file = fontFile(choice)
                 if (file != null && isValidFontFile(file)) {
+                    // Register Normal weight so Compose synthesizes bold for headings & Bionic Reading
                     val family = FontFamily(
-                        Font(file = file, weight = FontWeight.Normal),
-                        Font(file = file, weight = FontWeight.Medium),
-                        Font(file = file, weight = FontWeight.SemiBold),
-                        Font(file = file, weight = FontWeight.Bold)
+                        Font(file = file, weight = FontWeight.Normal)
                     )
                     loadedFamilies[choice] = family
                     family

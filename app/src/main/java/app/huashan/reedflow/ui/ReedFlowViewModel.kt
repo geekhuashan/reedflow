@@ -47,9 +47,11 @@ import okhttp3.Cache
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.net.URI
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 sealed interface ReedFlowRoute {
@@ -101,26 +103,93 @@ class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
         memoryCache.get(cacheKey)?.let { return it }
         return withContext(Dispatchers.IO) {
             runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "ReedFlow/1.0")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val bytes = resp.body?.bytes() ?: return@use null
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
-                    var sample = 1
-                    while (bounds.outWidth / sample > maxDimPx * 2 || bounds.outHeight / sample > maxDimPx * 2) {
-                        sample *= 2
+                val bytes: ByteArray? = when {
+                    url.startsWith("file:") -> {
+                        val f = File(URI(url))
+                        if (f.isFile) f.readBytes() else null
                     }
-                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bmp ->
-                        memoryCache.put(cacheKey, bmp)
+                    url.startsWith("data:") -> {
+                        val b64 = url.substringAfter("base64,", "").trim()
+                        if (b64.isNotEmpty()) Base64.getMimeDecoder().decode(b64) else null
+                    }
+                    else -> {
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "ReedFlow/1.0")
+                            .build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) resp.body?.bytes() else null
+                        }
                     }
                 }
+                if (bytes == null || bytes.isEmpty()) return@runCatching null
+                decodeBitmapOrEmbeddedIcoFrame(bytes, maxDimPx)?.also { bmp ->
+                    memoryCache.put(cacheKey, bmp)
+                }
             }.getOrNull()
+        }
+    }
+
+    private fun decodeBitmapOrEmbeddedIcoFrame(bytes: ByteArray, maxDimPx: Int): Bitmap? {
+        decodeSampledBitmap(bytes, maxDimPx)?.let { return it }
+        val embeddedPng = extractEmbeddedPngFromIco(bytes) ?: return null
+        return decodeSampledBitmap(embeddedPng, maxDimPx)
+    }
+
+    private fun decodeSampledBitmap(bytes: ByteArray, maxDimPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxDimPx * 2 || bounds.outHeight / sample > maxDimPx * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    companion object {
+        /**
+         * Extracts the largest embedded PNG frame inside a multi-entry Windows `.ico` container
+         * when Android's native BitmapFactory rejects a multi-directory ICO header.
+         */
+        fun extractEmbeddedPngFromIco(bytes: ByteArray): ByteArray? {
+            if (bytes.size < 22) return null
+            if (bytes[0] != 0.toByte() || bytes[1] != 0.toByte() ||
+                bytes[2] != 1.toByte() || bytes[3] != 0.toByte()
+            ) {
+                return null
+            }
+            val count = (bytes[4].toInt() and 0xFF) or ((bytes[5].toInt() and 0xFF) shl 8)
+            if (count <= 0 || count > 32) return null
+            var bestPng: ByteArray? = null
+            var bestDim = -1
+            for (i in 0 until count) {
+                val base = 6 + i * 16
+                if (base + 16 > bytes.size) break
+                val w = (bytes[base].toInt() and 0xFF).let { if (it == 0) 256 else it }
+                val h = (bytes[base + 1].toInt() and 0xFF).let { if (it == 0) 256 else it }
+                val size = (bytes[base + 8].toInt() and 0xFF) or
+                    ((bytes[base + 9].toInt() and 0xFF) shl 8) or
+                    ((bytes[base + 10].toInt() and 0xFF) shl 16) or
+                    ((bytes[base + 11].toInt() and 0xFF) shl 24)
+                val offset = (bytes[base + 12].toInt() and 0xFF) or
+                    ((bytes[base + 13].toInt() and 0xFF) shl 8) or
+                    ((bytes[base + 14].toInt() and 0xFF) shl 16) or
+                    ((bytes[base + 15].toInt() and 0xFF) shl 24)
+                if (size <= 8 || offset < 6 || offset + size > bytes.size) continue
+                // Check PNG signature: 89 50 4E 47
+                val isPng = bytes[offset] == 0x89.toByte() &&
+                    bytes[offset + 1] == 0x50.toByte() &&
+                    bytes[offset + 2] == 0x4E.toByte() &&
+                    bytes[offset + 3] == 0x47.toByte()
+                val dim = maxOf(w, h)
+                if (isPng && dim > bestDim) {
+                    bestDim = dim
+                    bestPng = bytes.copyOfRange(offset, offset + size)
+                }
+            }
+            return bestPng
         }
     }
 }
@@ -137,9 +206,10 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     val bitmapLoader = RemoteBitmapLoader(httpClient)
     private val database = ReedFlowDatabase(application)
     private val vault = CredentialVault(application)
+    private val iconCacheDir = File(application.filesDir, "feed_icons").apply { mkdirs() }
     private val preferencesStore = PreferencesStore(application)
     private val fontManager = ReaderFontManager(application, httpClient)
-    private val syncCoordinator = CloudAndLocalSyncCoordinator(database, vault, preferencesStore, httpClient)
+    private val syncCoordinator = CloudAndLocalSyncCoordinator(database, vault, preferencesStore, httpClient, iconCacheDir)
     private val selfUpdater = AppSelfUpdater(application, httpClient)
 
     private data class TransientState(
@@ -170,7 +240,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     ) { _, prefs, fontStatus, tr ->
         val accounts = database.getAccounts()
         val feeds = database.getFeedsWithUnreadCounts()
-        val articles = database.getArticles(limit = 600)
+        val articles = database.getArticles(limit = 1500)
 
         val filteredFeedsForDirectory = when (tr.bottomFilter) {
             FeedFilter.UNREAD -> feeds.filter { it.unreadCount > 0 }
@@ -199,6 +269,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         }
 
         val cacheBytes = (httpCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
+            (iconCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
             fontManager.cachedFontsSizeBytes()
         val cacheMb = String.format(java.util.Locale.US, "%.1f MB", cacheBytes / (1024.0 * 1024.0))
 
@@ -210,7 +281,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             folderGroups = groups,
             collapsedFolders = tr.collapsedFolders,
             articles = articles,
-            totalUnreadCount = articles.count { it.isUnread },
+            totalUnreadCount = feeds.sumOf { it.unreadCount },
             totalStarredCount = articles.count { it.isStarred },
             todayCount = todayCount,
             preferences = prefs,
@@ -233,6 +304,10 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     init {
         PeriodicFeedSyncWorker.schedule(application, preferencesStore.state.value.syncIntervalMinutes)
+        // Auto-refresh connected cloud accounts on cold start (also populates native Miniflux feed icons)
+        if (database.getAccounts().any { it.provider != AccountProvider.LOCAL && it.isEnabled }) {
+            refreshFeeds()
+        }
     }
 
     fun navigateTo(route: ReedFlowRoute) {
@@ -564,12 +639,13 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     fun clearOfflineCaches() {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { httpClient.cache?.evictAll() }
+            runCatching { iconCacheDir.listFiles()?.forEach { it.delete() } }
             database.clearExtractedCache()
             fontManager.clearDownloadedFonts()
             if (!preferencesStore.state.value.readerFontChoice.isBuiltIn) {
                 preferencesStore.update { it.copy(readerFontChoice = ReaderFontChoice.LXGW_WENKAI) }
             }
-            transient.update { it.copy(statusMessage = "Offline image, full-text & downloaded font caches cleared") }
+            transient.update { it.copy(statusMessage = "Offline image, icon, full-text & downloaded font caches cleared") }
         }
     }
 

@@ -32,15 +32,17 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class CloudAndLocalSyncCoordinator(
     private val database: ReedFlowDatabase,
     private val vault: CredentialVault,
     private val preferencesStore: PreferencesStore,
-    private val httpClient: OkHttpClient
+    private val httpClient: OkHttpClient,
+    iconCacheDir: File? = null
 ) {
-    val minifluxClient = MinifluxSyncClient(httpClient)
+    val minifluxClient = MinifluxSyncClient(httpClient, iconCacheDir)
 
     suspend fun syncAllEnabledAccounts(): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
@@ -711,7 +713,8 @@ class PeriodicFeedSyncWorker(
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .build()
-        val coordinator = CloudAndLocalSyncCoordinator(db, vault, prefs, client)
+        val iconDir = File(applicationContext.filesDir, "feed_icons")
+        val coordinator = CloudAndLocalSyncCoordinator(db, vault, prefs, client, iconDir)
         return coordinator.syncAllEnabledAccounts().fold(
             onSuccess = { Result.success() },
             onFailure = { Result.retry() }

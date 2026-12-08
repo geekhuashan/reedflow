@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -62,33 +63,43 @@ import app.huashan.reedflow.ui.RemoteBitmapLoader
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun FeedFaviconBadge(
     title: String,
     iconUrl: String,
     loader: RemoteBitmapLoader,
-    size: Dp = 17.dp
+    size: Dp = 20.dp
 ) {
     val palette = LocalReedFlowPalette.current
-    val px = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
+    val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceAtLeast(64) }
     var bitmap by remember(iconUrl) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(iconUrl) {
         bitmap = if (iconUrl.isNotBlank()) loader.load(iconUrl, px) else null
     }
 
+    val shape = RoundedCornerShape((size.value * 0.24f).dp)
     val bmp = bitmap
     if (bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
+        Box(
             modifier = Modifier
                 .size(size)
-                .clip(RoundedCornerShape(3.5.dp))
-        )
+                .clip(shape)
+                .background(if (palette.isDark) palette.elevatedBg else Color(0xFFFBFBFC))
+                .border(0.5.dp, palette.hairline, shape),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+        }
     } else {
         val monogram = remember(title) {
             title.trim().firstOrNull { !it.isWhitespace() }?.uppercaseChar()?.toString() ?: "R"
@@ -96,16 +107,17 @@ fun FeedFaviconBadge(
         Box(
             modifier = Modifier
                 .size(size)
-                .clip(RoundedCornerShape(3.5.dp))
-                .background(palette.elevatedBg),
+                .clip(shape)
+                .background(palette.elevatedBg)
+                .border(0.5.dp, palette.hairline, shape),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = monogram,
-                fontSize = 9.5.sp,
+                fontSize = (size.value * 0.54f).sp,
                 fontWeight = FontWeight.SemiBold,
-                color = palette.primaryInk,
-                lineHeight = 11.sp
+                color = palette.secondaryInk,
+                lineHeight = (size.value * 0.62f).sp
             )
         }
     }
@@ -115,11 +127,11 @@ fun FeedFaviconBadge(
 fun RemoteThumbnailBox(
     imageUrl: String,
     loader: RemoteBitmapLoader,
-    size: Dp = 56.dp,
-    cornerRadius: Dp = 4.dp
+    size: Dp = 64.dp,
+    cornerRadius: Dp = 6.dp
 ) {
     val palette = LocalReedFlowPalette.current
-    val px = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(112) }
+    val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceAtLeast(144) }
     var bitmap by remember(imageUrl) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(imageUrl) {
@@ -148,7 +160,7 @@ fun FullWidthRemoteImage(
     var bitmap by remember(imageUrl) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(imageUrl) {
-        bitmap = loader.load(imageUrl, maxDimPx = 1080)
+        bitmap = loader.load(imageUrl, maxDimPx = 1280)
     }
 
     val bmp = bitmap ?: return
@@ -160,7 +172,7 @@ fun FullWidthRemoteImage(
             contentScale = ContentScale.FillWidth,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(4.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .background(palette.elevatedBg)
         )
         if (altText.isNotBlank() && ratio > 0f) {
@@ -175,8 +187,8 @@ fun FullWidthRemoteImage(
 }
 
 /**
- * Signature flat bottom 3-state filter strip matching Stitch design:
- * ☆  |  [ ● UNREAD ]  |  ☰
+ * Signature flat bottom 3-state filter strip matching Reeder 5 monochrome bar:
+ * ☆  |  [ ● UNREAD ]  |  ≡
  */
 @Composable
 fun MonochromeBottomFilterStrip(
@@ -195,8 +207,8 @@ fun MonochromeBottomFilterStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = 28.dp),
+                .height(52.dp)
+                .padding(horizontal = 24.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -204,23 +216,24 @@ fun MonochromeBottomFilterStrip(
             val starSelected = activeFilter == FeedFilter.STARRED
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (starSelected) palette.elevatedBg else Color.Transparent)
                     .clickable { onSelectFilter(FeedFilter.STARRED) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MonochromeStarGlyph(
                         filled = starSelected,
                         tint = if (starSelected) palette.primaryInk else palette.secondaryInk,
-                        size = 16.dp
+                        size = 18.dp
                     )
                     if (starSelected) {
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "STARRED",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = palette.primaryInk
                         )
                     }
@@ -231,24 +244,25 @@ fun MonochromeBottomFilterStrip(
             val unreadSelected = activeFilter == FeedFilter.UNREAD
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (unreadSelected) palette.elevatedBg else Color.Transparent)
                     .clickable { onSelectFilter(FeedFilter.UNREAD) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
                             .background(if (unreadSelected) palette.primaryInk else palette.secondaryInk)
                     )
                     if (unreadSelected) {
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(7.dp))
                         Text(
                             text = "UNREAD",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = palette.primaryInk
                         )
                     }
@@ -259,22 +273,23 @@ fun MonochromeBottomFilterStrip(
             val allSelected = activeFilter == FeedFilter.ALL
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (allSelected) palette.elevatedBg else Color.Transparent)
                     .clickable { onSelectFilter(FeedFilter.ALL) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MonochromeLinesGlyph(
                         tint = if (allSelected) palette.primaryInk else palette.secondaryInk,
-                        size = 16.dp
+                        size = 18.dp
                     )
                     if (allSelected) {
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "ALL",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = palette.primaryInk
                         )
                     }
@@ -310,7 +325,6 @@ fun SwipeableTimelineRow(
             .fillMaxWidth()
             .background(palette.elevatedBg)
     ) {
-        // Revealed background action rail
         val currentOffset = offsetX.value
         if (abs(currentOffset) > 4f) {
             val isRightSwipe = currentOffset > 0f
@@ -318,7 +332,7 @@ fun SwipeableTimelineRow(
             Row(
                 modifier = Modifier
                     .matchParentSize()
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 22.dp),
                 horizontalArrangement = if (isRightSwipe) Arrangement.Start else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -328,9 +342,9 @@ fun SwipeableTimelineRow(
                             MonochromeRingGlyph(
                                 filled = !isUnread,
                                 tint = palette.primaryInk,
-                                size = 18.dp
+                                size = 20.dp
                             )
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = if (isUnread) "Read" else "Unread",
                                 style = MaterialTheme.typography.labelSmall,
@@ -341,9 +355,9 @@ fun SwipeableTimelineRow(
                             MonochromeStarGlyph(
                                 filled = !isStarred,
                                 tint = palette.primaryInk,
-                                size = 18.dp
+                                size = 20.dp
                             )
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = if (isStarred) "Unstar" else "Star",
                                 style = MaterialTheme.typography.labelSmall,
@@ -400,19 +414,25 @@ fun SwipeableTimelineRow(
     }
 }
 
-/* ---- Razor-Clean Monochrome Vector Glyphs ---- */
+/* ============================================================================
+ * Precision Geometric Vector Icon Suite (Uniform 1.7dp Stroke, Optically Centered)
+ * Replaces all raw Unicode text symbols (⚙, +, ✕, ⌄, ›, ‹, ↗)
+ * ============================================================================ */
 
 @Composable
 fun MonochromeRingGlyph(filled: Boolean, tint: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
-        val stroke = 1.6.dp.toPx()
+        val stroke = 1.65.dp.toPx()
+        val outerRadius = (this.size.minDimension - stroke) * 0.40f
+        drawCircle(
+            color = tint,
+            radius = outerRadius,
+            style = Stroke(width = stroke)
+        )
         if (filled) {
-            drawCircle(color = tint, radius = this.size.minDimension * 0.36f)
-        } else {
             drawCircle(
                 color = tint,
-                radius = (this.size.minDimension - stroke) * 0.42f,
-                style = Stroke(width = stroke)
+                radius = outerRadius * 0.56f
             )
         }
     }
@@ -424,15 +444,16 @@ fun MonochromeStarGlyph(filled: Boolean, tint: Color, size: Dp = 18.dp) {
         val w = this.size.width
         val h = this.size.height
         val cx = w / 2f
-        val cy = h / 2f
-        val outer = w * 0.45f
-        val inner = w * 0.19f
+        val cy = h * 0.515f
+        val outer = w * 0.44f
+        // Wide inner ratio (0.43) gives Reeder/SF-Symbols plump editorial star instead of sharp spikes
+        val inner = outer * 0.43f
         val path = Path()
         for (i in 0 until 10) {
             val r = if (i % 2 == 0) outer else inner
             val angle = Math.toRadians((i * 36.0) - 90.0)
-            val x = cx + (r * kotlin.math.cos(angle)).toFloat()
-            val y = cy + (r * kotlin.math.sin(angle)).toFloat()
+            val x = cx + (r * cos(angle)).toFloat()
+            val y = cy + (r * sin(angle)).toFloat()
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         path.close()
@@ -442,21 +463,31 @@ fun MonochromeStarGlyph(filled: Boolean, tint: Color, size: Dp = 18.dp) {
             drawPath(
                 path = path,
                 color = tint,
-                style = Stroke(width = 1.5.dp.toPx(), join = StrokeJoin.Round)
+                style = Stroke(width = 1.55.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
     }
 }
 
+/**
+ * Editorial ragged-right paragraph lines matching Reeder 5's Reader View / All Items glyph.
+ */
 @Composable
 fun MonochromeLinesGlyph(tint: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        val left = this.size.width * 0.16f
-        val right = this.size.width * 0.84f
-        for (f in listOf(0.26f, 0.5f, 0.74f)) {
-            val y = this.size.height * f
-            drawLine(tint, Offset(left, y), Offset(right, y), strokeWidth = sw, cap = StrokeCap.Round)
+        val sw = 1.65.dp.toPx()
+        val left = this.size.width * 0.14f
+        val fullRight = this.size.width * 0.86f
+        val shortRight = this.size.width * 0.62f
+        val rows = listOf(
+            0.22f to fullRight,
+            0.41f to fullRight,
+            0.60f to fullRight,
+            0.79f to shortRight
+        )
+        for ((fy, rx) in rows) {
+            val y = this.size.height * fy
+            drawLine(tint, Offset(left, y), Offset(rx, y), strokeWidth = sw, cap = StrokeCap.Round)
         }
     }
 }
@@ -464,34 +495,144 @@ fun MonochromeLinesGlyph(tint: Color, size: Dp = 18.dp) {
 @Composable
 fun MonochromeRefreshGlyph(tint: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
+        val sw = 1.65.dp.toPx()
         val inset = this.size.minDimension * 0.16f
         drawArc(
             color = tint,
-            startAngle = -55f,
-            sweepAngle = 290f,
+            startAngle = -50f,
+            sweepAngle = 292f,
             useCenter = false,
             topLeft = Offset(inset, inset),
             size = Size(this.size.width - inset * 2, this.size.height - inset * 2),
             style = Stroke(width = sw, cap = StrokeCap.Round)
         )
-        val ax = this.size.width * 0.76f
-        val ay = this.size.height * 0.24f
-        val len = this.size.minDimension * 0.18f
-        drawLine(tint, Offset(ax, ay), Offset(ax - len, ay), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, Offset(ax, ay), Offset(ax, ay + len), strokeWidth = sw, cap = StrokeCap.Round)
+        val ax = this.size.width * 0.78f
+        val ay = this.size.height * 0.25f
+        val len = this.size.minDimension * 0.20f
+        val arrow = Path().apply {
+            moveTo(ax - len, ay)
+            lineTo(ax, ay)
+            lineTo(ax, ay + len)
+        }
+        drawPath(arrow, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+/**
+ * Precision 2-track horizontal tuning sliders (classic editorial Settings glyph — clean at every DPI).
+ */
+@Composable
+fun MonochromeSettingsGlyph(tint: Color, size: Dp = 18.dp, surfaceBg: Color = Color.Transparent) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.65.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val left = w * 0.13f
+        val right = w * 0.87f
+        val r = w * 0.125f
+
+        // Top slider track + knob at 66%
+        val y1 = h * 0.32f
+        val kx1 = w * 0.65f
+        drawLine(tint, Offset(left, y1), Offset(kx1 - r, y1), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(tint, Offset(kx1 + r, y1), Offset(right, y1), strokeWidth = sw, cap = StrokeCap.Round)
+        if (surfaceBg != Color.Transparent) {
+            drawCircle(surfaceBg, radius = r, center = Offset(kx1, y1))
+        }
+        drawCircle(tint, radius = r, center = Offset(kx1, y1), style = Stroke(width = sw))
+
+        // Bottom slider track + knob at 35%
+        val y2 = h * 0.68f
+        val kx2 = w * 0.35f
+        drawLine(tint, Offset(left, y2), Offset(kx2 - r, y2), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(tint, Offset(kx2 + r, y2), Offset(right, y2), strokeWidth = sw, cap = StrokeCap.Round)
+        if (surfaceBg != Color.Transparent) {
+            drawCircle(surfaceBg, radius = r, center = Offset(kx2, y2))
+        }
+        drawCircle(tint, radius = r, center = Offset(kx2, y2), style = Stroke(width = sw))
+    }
+}
+
+@Composable
+fun MonochromePlusGlyph(tint: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.75.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val inset = w * 0.18f
+        drawLine(tint, Offset(w / 2f, inset), Offset(w / 2f, h - inset), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(tint, Offset(inset, h / 2f), Offset(w - inset, h / 2f), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun MonochromeCloseGlyph(tint: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.75.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val inset = w * 0.22f
+        drawLine(tint, Offset(inset, inset), Offset(w - inset, h - inset), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w - inset, inset), Offset(inset, h - inset), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+fun MonochromeChevronDownGlyph(tint: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.7.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val p = Path().apply {
+            moveTo(w * 0.22f, h * 0.36f)
+            lineTo(w * 0.50f, h * 0.65f)
+            lineTo(w * 0.78f, h * 0.36f)
+        }
+        drawPath(p, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun MonochromeChevronRightGlyph(tint: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.7.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val p = Path().apply {
+            moveTo(w * 0.36f, h * 0.22f)
+            lineTo(w * 0.65f, h * 0.50f)
+            lineTo(w * 0.36f, h * 0.78f)
+        }
+        drawPath(p, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun MonochromeChevronLeftGlyph(tint: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.8.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val p = Path().apply {
+            moveTo(w * 0.64f, h * 0.20f)
+            lineTo(w * 0.34f, h * 0.50f)
+            lineTo(w * 0.64f, h * 0.80f)
+        }
+        drawPath(p, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
 @Composable
 fun MonochromeCheckCircleGlyph(tint: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
-        drawCircle(tint, radius = (this.size.minDimension - sw) * 0.44f, style = Stroke(width = sw))
+        val sw = 1.65.dp.toPx()
+        drawCircle(tint, radius = (this.size.minDimension - sw) * 0.43f, style = Stroke(width = sw))
+        val w = this.size.width
+        val h = this.size.height
         val p = Path().apply {
-            moveTo(size.toPx() * 0.31f, size.toPx() * 0.52f)
-            lineTo(size.toPx() * 0.45f, size.toPx() * 0.65f)
-            lineTo(size.toPx() * 0.70f, size.toPx() * 0.37f)
+            moveTo(w * 0.31f, h * 0.52f)
+            lineTo(w * 0.45f, h * 0.65f)
+            lineTo(w * 0.70f, h * 0.37f)
         }
         drawPath(p, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
@@ -500,7 +641,7 @@ fun MonochromeCheckCircleGlyph(tint: Color, size: Dp = 18.dp) {
 @Composable
 fun MonochromeSearchGlyph(tint: Color, size: Dp = 18.dp) {
     Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.6.dp.toPx()
+        val sw = 1.65.dp.toPx()
         val r = this.size.minDimension * 0.29f
         val c = Offset(this.size.width * 0.43f, this.size.height * 0.43f)
         drawCircle(tint, radius = r, center = c, style = Stroke(width = sw))
@@ -511,5 +652,56 @@ fun MonochromeSearchGlyph(tint: Color, size: Dp = 18.dp) {
             strokeWidth = sw,
             cap = StrokeCap.Round
         )
+    }
+}
+
+@Composable
+fun MonochromeExternalWebGlyph(tint: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.6.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        // Open box frame
+        val box = Path().apply {
+            moveTo(w * 0.48f, h * 0.22f)
+            lineTo(w * 0.24f, h * 0.22f)
+            lineTo(w * 0.24f, h * 0.78f)
+            lineTo(w * 0.78f, h * 0.78f)
+            lineTo(w * 0.78f, h * 0.54f)
+        }
+        drawPath(box, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        // North-east diagonal arrow
+        drawLine(tint, Offset(w * 0.46f, h * 0.54f), Offset(w * 0.82f, h * 0.18f), strokeWidth = sw, cap = StrokeCap.Round)
+        val head = Path().apply {
+            moveTo(w * 0.60f, h * 0.18f)
+            lineTo(w * 0.82f, h * 0.18f)
+            lineTo(w * 0.82f, h * 0.40f)
+        }
+        drawPath(head, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun MonochromeShareGlyph(tint: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.6.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        // Tray
+        val tray = Path().apply {
+            moveTo(w * 0.22f, h * 0.52f)
+            lineTo(w * 0.22f, h * 0.82f)
+            lineTo(w * 0.78f, h * 0.82f)
+            lineTo(w * 0.78f, h * 0.52f)
+        }
+        drawPath(tray, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        // Upward arrow stem + head
+        drawLine(tint, Offset(w * 0.50f, h * 0.60f), Offset(w * 0.50f, h * 0.16f), strokeWidth = sw, cap = StrokeCap.Round)
+        val head = Path().apply {
+            moveTo(w * 0.34f, h * 0.32f)
+            lineTo(w * 0.50f, h * 0.16f)
+            lineTo(w * 0.66f, h * 0.32f)
+        }
+        drawPath(head, tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }

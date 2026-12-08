@@ -66,6 +66,8 @@ import app.huashan.reedflow.sync.SelfUpdateStatus
 import java.io.File
 import app.huashan.reedflow.ui.RemoteBitmapLoader
 import app.huashan.reedflow.ui.components.FeedFaviconBadge
+import app.huashan.reedflow.ui.components.MonochromeChevronLeftGlyph
+import app.huashan.reedflow.ui.components.MonochromeCloseGlyph
 import app.huashan.reedflow.ui.components.MonochromeRefreshGlyph
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
@@ -139,15 +141,15 @@ fun AddAndAccountsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "‹",
-                    fontSize = 22.sp,
-                    color = palette.primaryInk,
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                )
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MonochromeChevronLeftGlyph(tint = palette.primaryInk, size = 20.dp)
+                }
                 Text(
                     text = "Done",
                     style = MaterialTheme.typography.bodyMedium,
@@ -198,7 +200,7 @@ fun AddAndAccountsScreen(
                     singleLine = true,
                     textStyle = TextStyle(
                         color = palette.primaryInk,
-                        fontSize = 14.sp
+                        fontSize = 15.5.sp
                     ),
                     cursorBrush = SolidColor(palette.primaryInk),
                     keyboardOptions = KeyboardOptions(
@@ -213,7 +215,7 @@ fun AddAndAccountsScreen(
                         if (urlInput.isEmpty()) {
                             Text(
                                 text = "https://sspai.com/feed or site URL",
-                                fontSize = 14.sp,
+                                fontSize = 15.5.sp,
                                 color = palette.mutedInk
                             )
                         }
@@ -236,17 +238,17 @@ fun AddAndAccountsScreen(
                             .clickable { onDiscoverUrl(urlInput) }
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
-                    Text(
-                        text = "✕",
-                        fontSize = 13.sp,
-                        color = palette.mutedInk,
+                    Box(
                         modifier = Modifier
+                            .size(28.dp)
                             .clickable {
                                 urlInput = ""
                                 onClearDiscovered()
-                            }
-                            .padding(start = 6.dp)
-                    )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MonochromeCloseGlyph(tint = palette.mutedInk, size = 15.dp)
+                    }
                 }
             }
 
@@ -765,23 +767,23 @@ fun SettingsAndSyncScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "‹",
-                    fontSize = 22.sp,
-                    color = palette.primaryInk,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 8.dp)
-                )
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MonochromeChevronLeftGlyph(tint = palette.primaryInk, size = 20.dp)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onRefreshNow),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonochromeRefreshGlyph(tint = palette.primaryInk, size = 17.dp)
+                    MonochromeRefreshGlyph(tint = palette.primaryInk, size = 19.dp)
                 }
             }
         }
@@ -1353,12 +1355,12 @@ private fun MonochromeInputBox(
             onValueChange = onValueChange,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-            textStyle = TextStyle(color = palette.primaryInk, fontSize = 14.sp),
+            textStyle = TextStyle(color = palette.primaryInk, fontSize = 15.5.sp),
             cursorBrush = SolidColor(palette.primaryInk),
             modifier = Modifier.fillMaxWidth(),
             decorationBox = { inner ->
                 if (value.isEmpty()) {
-                    Text(placeholder, fontSize = 14.sp, color = palette.mutedInk)
+                    Text(placeholder, fontSize = 15.5.sp, color = palette.mutedInk)
                 }
                 inner()
             }

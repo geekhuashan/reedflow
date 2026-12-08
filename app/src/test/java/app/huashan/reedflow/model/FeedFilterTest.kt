@@ -12,6 +12,7 @@ import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -209,6 +210,7 @@ class FeedFilterTest {
     @Test
     fun `self updater compares semantic versions and selects arm64-v8a release asset`() {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta.2"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.2", "v0.1-beta.3"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -250,5 +252,47 @@ class FeedFilterTest {
             "https://api.github.com/repos/geekhuashan/reedflow/releases/assets/1002",
             parsed.sha256ApiAssetUrl
         )
+    }
+
+    @Test
+    fun `miniflux icon payload decoder accepts raster base64 and skips svg xml`() {
+        val fakePngHeader = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x20
+        )
+        val encoded = java.util.Base64.getEncoder().encodeToString(fakePngHeader)
+        val decoded = MinifluxSyncClient.decodeMinifluxIconPayload("image/png;base64,$encoded", "image/png")
+        assertNotNull(decoded)
+        assertEquals(fakePngHeader.size, decoded!!.size)
+
+        val svgXml = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"></svg>"
+        val svgB64 = java.util.Base64.getEncoder().encodeToString(svgXml.toByteArray())
+        assertEquals(null, MinifluxSyncClient.decodeMinifluxIconPayload("image/svg+xml;base64,$svgB64", "image/svg+xml"))
+        assertEquals(null, MinifluxSyncClient.decodeMinifluxIconPayload("application/octet-stream;base64,$svgB64", ""))
+    }
+
+    @Test
+    fun `ico container extractor recovers largest embedded png frame`() {
+        val png16 = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4)
+        val png64 = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 9, 8, 7, 6, 5, 4)
+        val headerSize = 6 + 16 * 2
+        val off1 = headerSize
+        val off2 = headerSize + png16.size
+        val buf = java.nio.ByteBuffer.allocate(off2 + png64.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf.putShort(0) // reserved
+        buf.putShort(1) // ICO type
+        buf.putShort(2) // 2 frames
+        // Entry 1: 16x16
+        buf.put(16).put(16).put(0).put(0).putShort(1).putShort(32).putInt(png16.size).putInt(off1)
+        // Entry 2: 64x64
+        buf.put(64).put(64).put(0).put(0).putShort(1).putShort(32).putInt(png64.size).putInt(off2)
+        buf.put(png16)
+        buf.put(png64)
+
+        val extracted = app.huashan.reedflow.ui.RemoteBitmapLoader.extractEmbeddedPngFromIco(buf.array())
+        assertNotNull(extracted)
+        assertEquals(png64.size, extracted!!.size)
+        assertEquals(9.toByte(), extracted[8])
     }
 }
