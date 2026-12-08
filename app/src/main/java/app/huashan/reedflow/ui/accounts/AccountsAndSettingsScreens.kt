@@ -4,6 +4,15 @@ import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -136,12 +145,10 @@ fun SettingsAndSyncScreen(
     var showTokenDialog by remember { mutableStateOf(false) }
     var accountToManage by remember { mutableStateOf<SyncAccount?>(null) }
 
-    BackHandler {
-        if (subPage != SettingsSubPage.ROOT) {
-            subPage = SettingsSubPage.ROOT
-        } else {
-            onBack()
-        }
+    // Only intercept back when drilled into a Settings sub-page; at ROOT, ReedFlowRootApp's
+    // PredictiveBackHandler drives 120Hz real-time modal dismissal!
+    BackHandler(enabled = subPage != SettingsSubPage.ROOT) {
+        subPage = SettingsSubPage.ROOT
     }
 
     val palette = LocalReedFlowPalette.current
@@ -175,74 +182,91 @@ fun SettingsAndSyncScreen(
         }
     }
 
-    // Modal sheet backdrop matching iOS Reeder's stacked card look
+    val subNavEasing = remember { CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f) }
+
+    // Foreground #EDECEA rounded-top Settings sheet (live 3D recessed background screen is rendered by Root!)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(sheetSurface)
+            .navigationBarsPadding()
     ) {
-        Spacer(modifier = Modifier.statusBarsPadding().height(6.dp))
-        // Subtle recessed background card peek
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .height(9.dp)
-                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                .background(if (palette.isDark) Color(0xFF28282C) else Color(0xFFCECDCB))
+                .padding(top = 8.dp)
+                .width(36.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(palette.hairline)
+                .align(Alignment.CenterHorizontally)
         )
-
-        // Foreground #EDECEA rounded-top Settings sheet
-        Column(
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                .background(sheetSurface)
-                .navigationBarsPadding()
+                .fillMaxWidth()
+                .height(46.dp)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Top Sheet Bar (`×` at ROOT, `<` at sub-page)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (subPage == SettingsSubPage.ROOT) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onBack),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        MonochromeCloseGlyph(tint = palette.secondaryInk, size = 18.dp)
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { subPage = SettingsSubPage.ROOT }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 20.dp)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Settings",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.secondaryInk
-                        )
-                    }
+            if (subPage == SettingsSubPage.ROOT) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MonochromeCloseGlyph(tint = palette.secondaryInk, size = 18.dp)
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { subPage = SettingsSubPage.ROOT }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 20.dp)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.secondaryInk
+                    )
                 }
             }
+        }
 
+        AnimatedContent(
+            targetState = subPage,
+            transitionSpec = {
+                val drillingIn = targetState != SettingsSubPage.ROOT && initialState == SettingsSubPage.ROOT
+                if (drillingIn) {
+                    (slideInHorizontally(
+                        animationSpec = tween(290, easing = subNavEasing),
+                        initialOffsetX = { it }
+                    ) + fadeIn(tween(200)) togetherWith slideOutHorizontally(
+                        animationSpec = tween(290, easing = subNavEasing),
+                        targetOffsetX = { -it / 3 }
+                    ) + fadeOut(tween(180))).using(SizeTransform(clip = false))
+                } else {
+                    (slideInHorizontally(
+                        animationSpec = tween(270, easing = subNavEasing),
+                        initialOffsetX = { -it / 3 }
+                    ) + fadeIn(tween(180)) togetherWith slideOutHorizontally(
+                        animationSpec = tween(270, easing = subNavEasing),
+                        targetOffsetX = { it }
+                    ) + fadeOut(tween(150))).using(SizeTransform(clip = false))
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "settings_subpage_push_pop"
+        ) { currentSubPage ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
             ) {
-                when (subPage) {
+                when (currentSubPage) {
                     SettingsSubPage.ROOT -> {
                         // Indented bold "Settings" header aligned with menu labels (22 + 28 + 18 = 68dp)
                         Text(
@@ -887,7 +911,6 @@ fun AddAndAccountsScreen(
     onImportOpmlText: (String) -> Unit,
     onProvideExportOpmlText: () -> String
 ) {
-    BackHandler(onBack = onBack)
     val palette = LocalReedFlowPalette.current
     val context = LocalContext.current
 
@@ -931,7 +954,6 @@ fun AddAndAccountsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.sheetBg)
-                    .statusBarsPadding()
                     .height(50.dp)
                     .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1259,7 +1281,6 @@ fun ConnectMinifluxScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.sheetBg)
-                    .statusBarsPadding()
                     .height(50.dp)
                     .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1482,7 +1503,6 @@ fun ConnectMinifluxScreen(
 
 @Composable
 fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
-    BackHandler(onBack = onBack)
     val palette = LocalReedFlowPalette.current
     val context = LocalContext.current
 
@@ -1499,7 +1519,6 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.readerBg)
-                    .statusBarsPadding()
                     .height(50.dp)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically

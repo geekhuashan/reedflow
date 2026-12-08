@@ -1,23 +1,48 @@
 package app.huashan.reedflow.ui.home
 
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -33,12 +58,22 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,7 +105,10 @@ import app.huashan.reedflow.ui.components.SwipeableTimelineRow
 import app.huashan.reedflow.ui.components.TimelineLeftAvatar
 import app.huashan.reedflow.ui.reader.ArticleReaderScreen
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -78,10 +116,35 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private val IosCubicEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+
+private fun ReedFlowRoute.isModalSheet(): Boolean =
+    this == ReedFlowRoute.SettingsAndSync ||
+        this == ReedFlowRoute.AddAndAccounts ||
+        this == ReedFlowRoute.ConnectMiniflux ||
+        this == ReedFlowRoute.PrivacyAndLicenses
+
+private fun ReedFlowRoute.modalDepth(): Int = when (this) {
+    ReedFlowRoute.SettingsAndSync, ReedFlowRoute.AddAndAccounts -> 0
+    ReedFlowRoute.ConnectMiniflux, ReedFlowRoute.PrivacyAndLicenses -> 1
+    else -> 0
+}
+
+/**
+ * 120Hz Persistent GPU-Layered Navigation & Sheet Engine modeled after iOS UIKit / Reeder 5:
+ * - Reading Stack (`Subscriptions` ⇄ `Timeline` ⇄ `Reader`) stays mounted with preserved scroll
+ *   positions and animates exclusively in the GPU `graphicsLayer` phase (0 layout cost per frame)
+ *   with -28% parallax, soft edge drop-shadow, and real-time finger-tracking `PredictiveBackHandler`
+ *   plus iOS left-edge swipe-back.
+ * - Modal Sheet (`Settings`, `Add & Accounts`, `Connect Miniflux`, `Privacy`) glides up from the
+ *   bottom while shrinking & rounding the live underlying screen to 0.935x over a black backdrop.
+ */
 @Composable
 fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
     val state by viewModel.uiState.collectAsState()
     val palette = LocalReedFlowPalette.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     LaunchedEffect(state.statusMessage) {
         if (state.statusMessage != null) {
@@ -90,9 +153,168 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        when (val route = state.route) {
-            ReedFlowRoute.Subscriptions -> {
+    // Track underlying reading route when a modal sheet is presented over it
+    var lastReadingRoute by remember { mutableStateOf<ReedFlowRoute>(ReedFlowRoute.Subscriptions) }
+    var modalEntryRoot by remember { mutableStateOf<ReedFlowRoute>(ReedFlowRoute.SettingsAndSync) }
+    if (!state.route.isModalSheet()) {
+        lastReadingRoute = state.route
+    } else if (state.route == ReedFlowRoute.SettingsAndSync || state.route == ReedFlowRoute.AddAndAccounts) {
+        modalEntryRoot = state.route
+    }
+
+    val effectiveReadingRoute = if (state.route.isModalSheet()) lastReadingRoute else state.route
+    val wantsTimeline = effectiveReadingRoute is ReedFlowRoute.Timeline || effectiveReadingRoute is ReedFlowRoute.Reader
+    val wantsReader = effectiveReadingRoute is ReedFlowRoute.Reader
+    val wantsModal = state.route.isModalSheet()
+
+    // Retained layer models so outgoing screens remain alive throughout their exit animation
+    var retainedTimelineScope by remember { mutableStateOf<TimelineScope?>(null) }
+    when (val r = effectiveReadingRoute) {
+        is ReedFlowRoute.Timeline -> retainedTimelineScope = r.scope
+        is ReedFlowRoute.Reader -> retainedTimelineScope = r.returnScope
+        else -> Unit
+    }
+
+    var retainedReaderRoute by remember { mutableStateOf<ReedFlowRoute.Reader?>(null) }
+    var retainedReaderArticle by remember { mutableStateOf<ArticleItem?>(null) }
+    if (effectiveReadingRoute is ReedFlowRoute.Reader) {
+        retainedReaderRoute = effectiveReadingRoute
+        state.articles.firstOrNull { it.id == effectiveReadingRoute.articleId }?.let {
+            retainedReaderArticle = it
+        }
+    }
+
+    var retainedModalRoute by remember { mutableStateOf<ReedFlowRoute?>(null) }
+    if (state.route.isModalSheet()) {
+        retainedModalRoute = state.route
+    }
+
+    // Critically-damped iOS UIKit spring (dampingRatio = 1.0, zero bounce, instant response)
+    val iosPushSpring = remember {
+        spring<Float>(dampingRatio = 1.0f, stiffness = 430f, visibilityThreshold = 0.0005f)
+    }
+    val iosSheetSpring = remember {
+        spring<Float>(dampingRatio = 1.0f, stiffness = 400f, visibilityThreshold = 0.0005f)
+    }
+
+    val timelineProgress = remember { Animatable(if (wantsTimeline) 1f else 0f) }
+    val readerProgress = remember { Animatable(if (wantsReader) 1f else 0f) }
+    val modalProgress = remember { Animatable(if (wantsModal) 1f else 0f) }
+
+    LaunchedEffect(wantsTimeline) {
+        if (wantsTimeline) {
+            timelineProgress.animateTo(1f, iosPushSpring)
+        } else {
+            timelineProgress.animateTo(0f, iosPushSpring)
+            retainedTimelineScope = null
+        }
+    }
+
+    LaunchedEffect(wantsReader) {
+        if (wantsReader) {
+            readerProgress.animateTo(1f, iosPushSpring)
+        } else {
+            readerProgress.animateTo(0f, iosPushSpring)
+            retainedReaderRoute = null
+            retainedReaderArticle = null
+        }
+    }
+
+    LaunchedEffect(wantsModal) {
+        if (wantsModal) {
+            modalProgress.animateTo(1f, iosSheetSpring)
+        } else {
+            modalProgress.animateTo(0f, iosSheetSpring)
+            retainedModalRoute = null
+        }
+    }
+
+    // Real-time 120Hz finger-following Predictive Back handler for Stack & Modal Sheet
+    val handleRootPredictiveBack = state.route != ReedFlowRoute.Subscriptions &&
+        !(effectiveReadingRoute is ReedFlowRoute.Timeline && !wantsModal && state.isSearchActive) &&
+        state.route != ReedFlowRoute.ConnectMiniflux &&
+        state.route != ReedFlowRoute.PrivacyAndLicenses
+
+    PredictiveBackHandler(enabled = handleRootPredictiveBack) { progressFlow: Flow<BackEventCompat> ->
+        try {
+            progressFlow.collect { backEvent ->
+                val p = backEvent.progress.coerceIn(0f, 1f)
+                when {
+                    wantsModal -> modalProgress.snapTo((1f - p * 0.9f).coerceIn(0.05f, 1f))
+                    wantsReader -> readerProgress.snapTo((1f - p).coerceIn(0.02f, 1f))
+                    wantsTimeline -> timelineProgress.snapTo((1f - p).coerceIn(0.02f, 1f))
+                }
+            }
+            when {
+                wantsModal -> viewModel.navigateTo(lastReadingRoute)
+                wantsReader -> {
+                    val ret = (effectiveReadingRoute as? ReedFlowRoute.Reader)?.returnScope
+                        ?: retainedTimelineScope
+                        ?: TimelineScope.AllUnread
+                    viewModel.openTimeline(ret)
+                }
+                wantsTimeline -> viewModel.navigateTo(ReedFlowRoute.Subscriptions)
+            }
+        } catch (_: CancellationException) {
+            when {
+                wantsModal -> modalProgress.animateTo(1f, iosSheetSpring)
+                wantsReader -> readerProgress.animateTo(1f, iosPushSpring)
+                wantsTimeline -> timelineProgress.animateTo(1f, iosPushSpring)
+            }
+        }
+    }
+
+    val statusTopInsetDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTopPx = with(density) { statusTopInsetDp.toPx() }
+    val shadowWidthPx = with(density) { 14.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        // ====================================================================
+        // Live Reading Stack Container (recedes & rounds in 3D when Modal opens!)
+        // ====================================================================
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val mp = modalProgress.value
+                    if (mp > 0.001f) {
+                        val s = 1f - (0.068f * mp)
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(0.5f, 0.08f)
+                        translationY = (statusTopPx * 0.36f) * mp
+                        shape = RoundedCornerShape((16f * mp).dp)
+                        clip = true
+                    }
+                }
+                .drawWithContent {
+                    drawContent()
+                    val mp = modalProgress.value
+                    if (mp > 0.001f) {
+                        drawRect(Color.Black.copy(alpha = 0.24f * mp))
+                    }
+                }
+        ) {
+            // ---- Layer 0: Subscriptions Directory (Base, parallax -28%) ----
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val tp = timelineProgress.value
+                        translationX = -size.width * 0.28f * tp
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val tp = timelineProgress.value
+                        if (tp > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = 0.08f * tp))
+                        }
+                    }
+            ) {
                 SubscriptionsDirectoryScreen(
                     state = state,
                     bitmapLoader = viewModel.bitmapLoader,
@@ -105,165 +327,336 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     onSelectBottomFilter = viewModel::setBottomFilter
                 )
             }
-            is ReedFlowRoute.Timeline -> {
-                val visibleArticles = remember(state.articles, route.scope, state.bottomFilter, state.searchQuery) {
-                    filterTimelineArticles(state.articles, route.scope, state.bottomFilter, state.searchQuery)
+
+            // ---- Layer 1: Date-Grouped Timeline (Push +100% -> 0%, parallax -28% under Reader) ----
+            val activeScope = retainedTimelineScope
+            if (activeScope != null) {
+                val visibleArticles = remember(state.articles, activeScope, state.bottomFilter, state.searchQuery) {
+                    filterTimelineArticles(state.articles, activeScope, state.bottomFilter, state.searchQuery)
                 }
                 val authoritativeScopeUnreadCount = remember(
-                    route.scope,
+                    activeScope,
                     state.totalUnreadCount,
-                    state.folderGroups,
                     state.feeds,
                     visibleArticles
                 ) {
-                    when (val sc = route.scope) {
+                    when (activeScope) {
                         TimelineScope.AllUnread -> state.totalUnreadCount
                         is TimelineScope.Folder -> state.feeds
-                            .filter { it.folderTitle.equals(sc.folderName, ignoreCase = true) }
+                            .filter { it.folderTitle.equals(activeScope.folderName, ignoreCase = true) }
                             .sumOf { it.unreadCount }
                         is TimelineScope.Feed -> state.feeds
-                            .firstOrNull { it.id == sc.feedId }?.unreadCount ?: visibleArticles.count { it.isUnread }
+                            .firstOrNull { it.id == activeScope.feedId }?.unreadCount
+                            ?: visibleArticles.count { it.isUnread }
                         else -> visibleArticles.size
                     }
                 }
-                DateGroupedTimelineScreen(
-                    scope = route.scope,
-                    visibleArticles = visibleArticles,
-                    authoritativeUnreadCount = authoritativeScopeUnreadCount,
-                    state = state,
-                    bitmapLoader = viewModel.bitmapLoader,
-                    onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
-                    onRefresh = viewModel::refreshFeeds,
-                    onOpenSettings = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
-                    onMarkAllRead = { viewModel.markScopeRead(route.scope, visibleArticles) },
-                    onToggleSearch = { viewModel.setSearchActive(!state.isSearchActive) },
-                    onSearchQueryChange = viewModel::setSearchQuery,
-                    onOpenArticle = { art -> viewModel.openArticle(art, route.scope) },
-                    onSwipeRight = { art -> viewModel.handleSwipe(art, state.preferences.swipeRightAction) },
-                    onSwipeLeft = { art -> viewModel.handleSwipe(art, state.preferences.swipeLeftAction) },
-                    onSelectBottomFilter = viewModel::setBottomFilter
-                )
-            }
-            is ReedFlowRoute.Reader -> {
-                val scopeArticles = remember(state.articles, route.returnScope, state.bottomFilter) {
-                    filterTimelineArticles(state.articles, route.returnScope, FeedFilter.ALL, "")
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val tp = timelineProgress.value
+                            val rp = readerProgress.value
+                            translationX = size.width * (1f - tp) - (size.width * 0.28f * rp)
+                        }
+                        .drawWithContent {
+                            val tp = timelineProgress.value
+                            if (tp in 0.005f..0.995f) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.14f * tp)),
+                                        startX = -shadowWidthPx,
+                                        endX = 0f
+                                    ),
+                                    topLeft = Offset(-shadowWidthPx, 0f),
+                                    size = Size(shadowWidthPx, size.height)
+                                )
+                            }
+                            drawContent()
+                            val rp = readerProgress.value
+                            if (rp > 0.001f) {
+                                drawRect(Color.Black.copy(alpha = 0.08f * rp))
+                            }
+                        }
+                        // Block touches from leaking through to Subscriptions
+                        .pointerInput(Unit) {}
+                ) {
+                    DateGroupedTimelineScreen(
+                        scope = activeScope,
+                        visibleArticles = visibleArticles,
+                        authoritativeUnreadCount = authoritativeScopeUnreadCount,
+                        state = state,
+                        bitmapLoader = viewModel.bitmapLoader,
+                        isTopActiveLayer = wantsTimeline && !wantsReader && !wantsModal,
+                        onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
+                        onRefresh = viewModel::refreshFeeds,
+                        onOpenSettings = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
+                        onMarkAllRead = { viewModel.markScopeRead(activeScope, visibleArticles) },
+                        onToggleSearch = { viewModel.setSearchActive(!state.isSearchActive) },
+                        onSearchQueryChange = viewModel::setSearchQuery,
+                        onOpenArticle = { art -> viewModel.openArticle(art, activeScope) },
+                        onSwipeRight = { art -> viewModel.handleSwipe(art, state.preferences.swipeRightAction) },
+                        onSwipeLeft = { art -> viewModel.handleSwipe(art, state.preferences.swipeLeftAction) },
+                        onSelectBottomFilter = viewModel::setBottomFilter
+                    )
+
+                    // iOS-style left-edge swipe-right back strip
+                    if (wantsTimeline && !wantsReader && !wantsModal) {
+                        LeftEdgeInteractiveBackStrip(
+                            progress = timelineProgress,
+                            springSpec = iosPushSpring,
+                            onCompletePop = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) }
+                        )
+                    }
                 }
-                val article = state.articles.firstOrNull { it.id == route.articleId }
-                if (article == null) {
-                    viewModel.openTimeline(route.returnScope)
-                } else {
-                    val idx = scopeArticles.indexOfFirst { it.id == article.id }
-                    val nextArticle = scopeArticles.getOrNull(idx + 1)
+            }
+
+            // ---- Layer 2: Article Reader (Push +100% -> 0%) ----
+            val activeReaderRoute = retainedReaderRoute
+            val liveOrRetainedArticle = remember(state.articles, activeReaderRoute, retainedReaderArticle) {
+                activeReaderRoute?.let { r ->
+                    state.articles.firstOrNull { it.id == r.articleId }
+                } ?: retainedReaderArticle
+            }
+            if (activeReaderRoute != null && liveOrRetainedArticle != null) {
+                val scopeArticles = remember(state.articles, activeReaderRoute.returnScope) {
+                    filterTimelineArticles(state.articles, activeReaderRoute.returnScope, FeedFilter.ALL, "")
+                }
+                val idx = scopeArticles.indexOfFirst { it.id == liveOrRetainedArticle.id }
+                val nextArticle = if (idx >= 0) scopeArticles.getOrNull(idx + 1) else null
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val rp = readerProgress.value
+                            translationX = size.width * (1f - rp)
+                        }
+                        .drawWithContent {
+                            val rp = readerProgress.value
+                            if (rp in 0.005f..0.995f) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.16f * rp)),
+                                        startX = -shadowWidthPx,
+                                        endX = 0f
+                                    ),
+                                    topLeft = Offset(-shadowWidthPx, 0f),
+                                    size = Size(shadowWidthPx, size.height)
+                                )
+                            }
+                            drawContent()
+                        }
+                        .pointerInput(Unit) {}
+                ) {
                     ArticleReaderScreen(
-                        article = article,
+                        article = liveOrRetainedArticle,
                         preferences = state.preferences,
                         fontStatus = state.fontStatus,
                         readerFontFamily = state.activeReaderFontFamily,
                         isExtractingFullText = state.isExtractingFullText,
                         bitmapLoader = viewModel.bitmapLoader,
                         hasNextArticle = nextArticle != null,
-                        onClose = { viewModel.openTimeline(route.returnScope) },
-                        onToggleRead = { viewModel.toggleArticleRead(article) },
-                        onToggleStar = { viewModel.toggleArticleStar(article) },
+                        onClose = { viewModel.openTimeline(activeReaderRoute.returnScope) },
+                        onToggleRead = { viewModel.toggleArticleRead(liveOrRetainedArticle) },
+                        onToggleStar = { viewModel.toggleArticleStar(liveOrRetainedArticle) },
                         onToggleBionicReading = viewModel::toggleBionicReading,
-                        onToggleFullText = { viewModel.toggleFullText(article) },
+                        onToggleFullText = { viewModel.toggleFullText(liveOrRetainedArticle) },
                         onSelectFont = viewModel::selectReaderFont,
                         onStepFontSize = viewModel::stepFontSize,
                         onSelectAppearance = viewModel::setAppearanceMode,
                         onNextArticle = {
                             if (nextArticle != null) {
-                                viewModel.openArticle(nextArticle, route.returnScope)
+                                viewModel.openArticle(nextArticle, activeReaderRoute.returnScope)
                             }
                         }
                     )
+
+                    if (wantsReader && !wantsModal) {
+                        LeftEdgeInteractiveBackStrip(
+                            progress = readerProgress,
+                            springSpec = iosPushSpring,
+                            onCompletePop = { viewModel.openTimeline(activeReaderRoute.returnScope) }
+                        )
+                    }
                 }
             }
-            ReedFlowRoute.AddAndAccounts -> {
-                val localAcct = state.accounts.firstOrNull { it.provider == AccountProvider.LOCAL }
-                val localFeedCount = state.feeds.count { it.accountId == localAcct?.id }
-                AddAndAccountsScreen(
-                    accounts = state.accounts,
-                    existingFolders = state.feeds.map { it.folderTitle }.distinct(),
-                    localFeedCount = localFeedCount,
-                    isDiscovering = state.isDiscoveringFeed,
-                    discoveredCandidate = state.discoveredCandidate,
-                    isConnectingAccount = state.isConnectingAccount,
-                    bitmapLoader = viewModel.bitmapLoader,
-                    onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
-                    onDiscoverUrl = viewModel::discoverFeed,
-                    onClearDiscovered = viewModel::clearDiscoveredCandidate,
-                    onSubscribe = viewModel::subscribeDiscoveredFeed,
-                    onOpenConnectMiniflux = { viewModel.navigateTo(ReedFlowRoute.ConnectMiniflux) },
-                    onConnectFeedbin = viewModel::connectFeedbin,
-                    onConnectInoreader = viewModel::connectInoreader,
-                    onImportOpmlText = viewModel::importOpmlXml,
-                    onProvideExportOpmlText = viewModel::exportOpmlXml
-                )
-            }
-            ReedFlowRoute.ConnectMiniflux -> {
-                ConnectMinifluxScreen(
-                    existingAccount = state.accounts.firstOrNull { it.provider == AccountProvider.MINIFLUX },
-                    preferences = state.preferences,
-                    isConnecting = state.isConnectingAccount,
-                    onCancel = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
-                    onUpdatePreference = viewModel::updatePreference,
-                    onTestConnection = { url, mode, user, cred ->
-                        viewModel.connectMiniflux(url, mode, user, cred, testOnly = true)
-                    },
-                    onVerifyAndSync = { url, mode, user, cred ->
-                        viewModel.connectMiniflux(url, mode, user, cred, testOnly = false)
+        }
+
+        // ====================================================================
+        // Layer 3: iOS Card Modal Sheet Overlay (`Settings`, `Add`, `Miniflux`, `Privacy`)
+        // ====================================================================
+        val activeModal = retainedModalRoute
+        if (activeModal != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(wantsModal) {
+                        // Prevent touch bleed-through while modal is visible
                     }
+            ) {
+                // Tapping the top recessed peek dismisses the modal sheet smoothly
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .height(16.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (wantsModal) viewModel.navigateTo(lastReadingRoute)
+                        }
                 )
-            }
-            ReedFlowRoute.SettingsAndSync -> {
-                SettingsAndSyncScreen(
-                    accounts = state.accounts,
-                    preferences = state.preferences,
-                    fontStatus = state.fontStatus,
-                    cacheSizeLabel = state.cacheSizeLabel,
-                    isSyncing = state.isSyncing,
-                    selfUpdateEnabled = state.selfUpdateEnabled,
-                    hasGithubUpdateToken = state.hasGithubUpdateToken,
-                    selfUpdateStatus = state.selfUpdateStatus,
-                    onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
-                    onRefreshNow = viewModel::refreshFeeds,
-                    onOpenAddAccounts = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts) },
-                    onOpenConnectMiniflux = { viewModel.navigateTo(ReedFlowRoute.ConnectMiniflux) },
-                    onRemoveAccount = viewModel::removeAccount,
-                    onUpdatePreference = viewModel::updatePreference,
-                    onSelectFont = viewModel::selectReaderFont,
-                    onStepFontSize = viewModel::stepFontSize,
-                    onImportOpmlText = viewModel::importOpmlXml,
-                    onProvideExportOpmlText = viewModel::exportOpmlXml,
-                    onClearCaches = viewModel::clearOfflineCaches,
-                    onOpenPrivacyAndLicenses = { viewModel.navigateTo(ReedFlowRoute.PrivacyAndLicenses) },
-                    onSaveGithubToken = viewModel::saveGithubUpdateToken,
-                    onCheckSelfUpdate = viewModel::checkSelfUpdate,
-                    onDownloadUpdate = viewModel::downloadAndInstallUpdate,
-                    onInstallDownloadedApk = viewModel::installDownloadedUpdate
-                )
-            }
-            ReedFlowRoute.PrivacyAndLicenses -> {
-                PrivacyAndLicensesScreen(
-                    onBack = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) }
-                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(top = 14.dp)
+                        .graphicsLayer {
+                            val mp = modalProgress.value
+                            translationY = size.height * (1f - mp)
+                            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                            clip = true
+                        }
+                ) {
+                    AnimatedContent(
+                        targetState = activeModal,
+                        transitionSpec = {
+                            val forward = targetState.modalDepth() >= initialState.modalDepth()
+                            if (forward) {
+                                (slideInHorizontally(
+                                    animationSpec = tween(300, easing = IosCubicEasing),
+                                    initialOffsetX = { it }
+                                ) togetherWith slideOutHorizontally(
+                                    animationSpec = tween(300, easing = IosCubicEasing),
+                                    targetOffsetX = { -it / 3 }
+                                )).using(SizeTransform(clip = false))
+                            } else {
+                                (slideInHorizontally(
+                                    animationSpec = tween(280, easing = IosCubicEasing),
+                                    initialOffsetX = { -it / 3 }
+                                ) togetherWith slideOutHorizontally(
+                                    animationSpec = tween(280, easing = IosCubicEasing),
+                                    targetOffsetX = { it }
+                                )).using(SizeTransform(clip = false))
+                            }
+                        },
+                        label = "modal_internal_nav"
+                    ) { modalRoute ->
+                        when (modalRoute) {
+                            ReedFlowRoute.AddAndAccounts -> {
+                                val localAcct = state.accounts.firstOrNull { it.provider == AccountProvider.LOCAL }
+                                val localFeedCount = state.feeds.count { it.accountId == localAcct?.id }
+                                AddAndAccountsScreen(
+                                    accounts = state.accounts,
+                                    existingFolders = state.feeds.map { it.folderTitle }.distinct(),
+                                    localFeedCount = localFeedCount,
+                                    isDiscovering = state.isDiscoveringFeed,
+                                    discoveredCandidate = state.discoveredCandidate,
+                                    isConnectingAccount = state.isConnectingAccount,
+                                    bitmapLoader = viewModel.bitmapLoader,
+                                    onBack = { viewModel.navigateTo(lastReadingRoute) },
+                                    onDiscoverUrl = viewModel::discoverFeed,
+                                    onClearDiscovered = viewModel::clearDiscoveredCandidate,
+                                    onSubscribe = viewModel::subscribeDiscoveredFeed,
+                                    onOpenConnectMiniflux = { viewModel.navigateTo(ReedFlowRoute.ConnectMiniflux) },
+                                    onConnectFeedbin = viewModel::connectFeedbin,
+                                    onConnectInoreader = viewModel::connectInoreader,
+                                    onImportOpmlText = viewModel::importOpmlXml,
+                                    onProvideExportOpmlText = viewModel::exportOpmlXml
+                                )
+                            }
+                            ReedFlowRoute.ConnectMiniflux -> {
+                                BackHandler(enabled = wantsModal) {
+                                    viewModel.navigateTo(modalEntryRoot)
+                                }
+                                ConnectMinifluxScreen(
+                                    existingAccount = state.accounts.firstOrNull { it.provider == AccountProvider.MINIFLUX },
+                                    preferences = state.preferences,
+                                    isConnecting = state.isConnectingAccount,
+                                    onCancel = { viewModel.navigateTo(modalEntryRoot) },
+                                    onUpdatePreference = viewModel::updatePreference,
+                                    onTestConnection = { url, mode, user, cred ->
+                                        viewModel.connectMiniflux(url, mode, user, cred, testOnly = true)
+                                    },
+                                    onVerifyAndSync = { url, mode, user, cred ->
+                                        viewModel.connectMiniflux(url, mode, user, cred, testOnly = false)
+                                    }
+                                )
+                            }
+                            ReedFlowRoute.PrivacyAndLicenses -> {
+                                BackHandler(enabled = wantsModal) {
+                                    viewModel.navigateTo(ReedFlowRoute.SettingsAndSync)
+                                }
+                                PrivacyAndLicensesScreen(
+                                    onBack = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) }
+                                )
+                            }
+                            else -> {
+                                SettingsAndSyncScreen(
+                                    accounts = state.accounts,
+                                    preferences = state.preferences,
+                                    fontStatus = state.fontStatus,
+                                    cacheSizeLabel = state.cacheSizeLabel,
+                                    isSyncing = state.isSyncing,
+                                    selfUpdateEnabled = state.selfUpdateEnabled,
+                                    hasGithubUpdateToken = state.hasGithubUpdateToken,
+                                    selfUpdateStatus = state.selfUpdateStatus,
+                                    onBack = { viewModel.navigateTo(lastReadingRoute) },
+                                    onRefreshNow = viewModel::refreshFeeds,
+                                    onOpenAddAccounts = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts) },
+                                    onOpenConnectMiniflux = { viewModel.navigateTo(ReedFlowRoute.ConnectMiniflux) },
+                                    onRemoveAccount = viewModel::removeAccount,
+                                    onUpdatePreference = viewModel::updatePreference,
+                                    onSelectFont = viewModel::selectReaderFont,
+                                    onStepFontSize = viewModel::stepFontSize,
+                                    onImportOpmlText = viewModel::importOpmlXml,
+                                    onProvideExportOpmlText = viewModel::exportOpmlXml,
+                                    onClearCaches = viewModel::clearOfflineCaches,
+                                    onOpenPrivacyAndLicenses = { viewModel.navigateTo(ReedFlowRoute.PrivacyAndLicenses) },
+                                    onSaveGithubToken = viewModel::saveGithubUpdateToken,
+                                    onCheckSelfUpdate = viewModel::checkSelfUpdate,
+                                    onDownloadUpdate = viewModel::downloadAndInstallUpdate,
+                                    onInstallDownloadedApk = viewModel::installDownloadedUpdate
+                                )
+                            }
+                        }
+                    }
+
+                    // Top grabber drag-down-to-dismiss handle (1:1 finger tracking + live 3D un-shrink)
+                    if (wantsModal) {
+                        ModalTopPullDownDismissStrip(
+                            progress = modalProgress,
+                            springSpec = iosSheetSpring,
+                            onDismiss = { viewModel.navigateTo(lastReadingRoute) }
+                        )
+                    }
+                }
             }
         }
 
         // Minimalist warm monochrome status capsule
         val msg = state.statusMessage
-        if (!msg.isNullOrBlank()) {
+        AnimatedVisibility(
+            visible = !msg.isNullOrBlank(),
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 72.dp, start = 20.dp, end = 20.dp)
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 72.dp, start = 20.dp, end = 20.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(palette.buttonBg)
                     .clickable { viewModel.clearStatusMessage() }
                     .padding(horizontal = 16.dp, vertical = 9.dp)
             ) {
                 Text(
-                    text = msg,
+                    text = msg.orEmpty(),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.buttonFg
                 )
@@ -273,12 +666,109 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
 }
 
 /**
- * iOS Reeder 5 Screen 1 (`Reader` / Subscriptions Directory):
- * - Top bar: `<` (Settings)  |  `[ ↻ ]` circular #E9E8E6 pill  |  `+` (Add)
- * - Header: Bold `Reader` + `Syncing...` + centered subtle hairline
- * - Bold `Unread` + right count
- * - Bold `Folders` + right `⌄`, collapsible folder rows (`>` / `⌄`), circular feed favicons & #DEDDDB active highlight
- * - Borderless centered bottom filter strip: `★   [ ● UNREAD ]   ≡`
+ * Invisible centered top-grabber drag handle on the modal sheet allowing iOS-style pull-down
+ * dismissal with real-time 1:1 finger tracking and live background un-shrinking.
+ */
+@Composable
+private fun ModalTopPullDownDismissStrip(
+    progress: Animatable<Float, *>,
+    springSpec: androidx.compose.animation.core.AnimationSpec<Float>,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val sheetHeightEstimatePx = with(density) { 680.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 64.dp)
+            .height(34.dp)
+            .pointerInput(Unit) {
+                var dragAccum = 0f
+                var lastDelta = 0f
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        dragAccum = 0f
+                        lastDelta = 0f
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragAccum = (dragAccum + dragAmount).coerceAtLeast(0f)
+                        lastDelta = dragAmount
+                        val p = (1f - (dragAccum / sheetHeightEstimatePx)).coerceIn(0.02f, 1f)
+                        scope.launch { progress.snapTo(p) }
+                    },
+                    onDragEnd = {
+                        val shouldClose = dragAccum > sheetHeightEstimatePx * 0.22f ||
+                            (dragAccum > sheetHeightEstimatePx * 0.08f && lastDelta > 14f)
+                        if (shouldClose) {
+                            onDismiss()
+                        } else {
+                            scope.launch { progress.animateTo(1f, springSpec) }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { progress.animateTo(1f, springSpec) }
+                    }
+                )
+            }
+    )
+}
+
+/**
+ * Invisible 22dp left-edge gesture strip enabling iOS-style interactive swipe-right-to-go-back
+ * with 1:1 finger tracking and live parallax reveal of the underlying screen.
+ */
+@Composable
+private fun LeftEdgeInteractiveBackStrip(
+    progress: Animatable<Float, *>,
+    springSpec: androidx.compose.animation.core.AnimationSpec<Float>,
+    onCompletePop: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val screenWidthEstimatePx = with(density) { 380.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .width(22.dp)
+            .fillMaxHeight()
+            .pointerInput(Unit) {
+                var dragAccum = 0f
+                var lastDelta = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragAccum = 0f
+                        lastDelta = 0f
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragAccum = (dragAccum + dragAmount).coerceAtLeast(0f)
+                        lastDelta = dragAmount
+                        val p = (1f - (dragAccum / screenWidthEstimatePx)).coerceIn(0.02f, 1f)
+                        scope.launch { progress.snapTo(p) }
+                    },
+                    onDragEnd = {
+                        val shouldPop = dragAccum > screenWidthEstimatePx * 0.30f ||
+                            (dragAccum > screenWidthEstimatePx * 0.10f && lastDelta > 12f)
+                        if (shouldPop) {
+                            onCompletePop()
+                        } else {
+                            scope.launch { progress.animateTo(1f, springSpec) }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { progress.animateTo(1f, springSpec) }
+                    }
+                )
+            }
+    )
+}
+
+/**
+ * iOS Reeder 5 Screen 1 (`Reader` / Subscriptions Directory) with smooth rotating chevrons &
+ * silky vertical folder expand/collapse animations.
  */
 @Composable
 private fun SubscriptionsDirectoryScreen(
@@ -294,6 +784,7 @@ private fun SubscriptionsDirectoryScreen(
 ) {
     val palette = LocalReedFlowPalette.current
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val listState = rememberLazyListState()
     var selectedFeedId by remember { mutableStateOf<Long?>(null) }
 
     val primaryCloud = remember(state.accounts) {
@@ -330,6 +821,11 @@ private fun SubscriptionsDirectoryScreen(
     val anyExpanded = remember(state.folderGroups, state.expandedFolders) {
         state.folderGroups.any { it.title in state.expandedFolders }
     }
+    val allChevronRotation by animateFloatAsState(
+        targetValue = if (anyExpanded) 0f else -90f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
+        label = "folders_all_chevron"
+    )
 
     Scaffold(
         containerColor = palette.directoryBg,
@@ -342,7 +838,6 @@ private fun SubscriptionsDirectoryScreen(
                     .height(52.dp)
                     .padding(horizontal = 12.dp)
             ) {
-                // Left: `<` opens Reeder Settings modal sheet
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -354,7 +849,6 @@ private fun SubscriptionsDirectoryScreen(
                     MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 22.dp)
                 }
 
-                // Center: Circular #E9E8E6 sync pill
                 Box(modifier = Modifier.align(Alignment.Center)) {
                     MonochromeCenterSyncPill(
                         isSyncing = state.isSyncing,
@@ -362,7 +856,6 @@ private fun SubscriptionsDirectoryScreen(
                     )
                 }
 
-                // Right: `+` opens Add Feed / Account
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -384,6 +877,7 @@ private fun SubscriptionsDirectoryScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -418,7 +912,6 @@ private fun SubscriptionsDirectoryScreen(
                 }
             }
 
-            // Bold Smart Summary Row ("Unread   9,229")
             item(key = "smart-primary") {
                 Row(
                     modifier = Modifier
@@ -445,7 +938,6 @@ private fun SubscriptionsDirectoryScreen(
                 }
             }
 
-            // Bold "Folders" Header Row with Collapse/Expand All Chevron
             item(key = "folders-label") {
                 Spacer(modifier = Modifier.height(18.dp))
                 Row(
@@ -465,18 +957,19 @@ private fun SubscriptionsDirectoryScreen(
                         ),
                         color = palette.primaryInk
                     )
-                    if (anyExpanded) {
-                        MonochromeChevronDownGlyph(tint = palette.secondaryInk, size = 14.dp)
-                    } else {
-                        MonochromeChevronDownGlyph(tint = palette.mutedInk, size = 14.dp)
+                    Box(modifier = Modifier.rotate(allChevronRotation)) {
+                        MonochromeChevronDownGlyph(
+                            tint = if (anyExpanded) palette.secondaryInk else palette.mutedInk,
+                            size = 14.dp
+                        )
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
             }
 
-            state.folderGroups.forEach { group ->
+            items(state.folderGroups, key = { "folder-group-${it.title}" }) { group ->
                 val isExpanded = group.title in state.expandedFolders
-                item(key = "folder-${group.title}") {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     FlatFolderHeaderRow(
                         group = group,
                         isExpanded = isExpanded,
@@ -484,19 +977,31 @@ private fun SubscriptionsDirectoryScreen(
                         onToggleExpand = { onToggleFolder(group.title) },
                         onOpenFolder = { onOpenScope(TimelineScope.Folder(group.title)) }
                     )
-                }
-                if (isExpanded) {
-                    items(group.feeds, key = { "feed-${it.id}" }) { feed ->
-                        FlatFeedChildRow(
-                            feed = feed,
-                            isSelected = selectedFeedId == feed.id,
-                            formattedCount = numFmt.format(feed.unreadCount),
-                            bitmapLoader = bitmapLoader,
-                            onClick = {
-                                selectedFeedId = feed.id
-                                onOpenScope(TimelineScope.Feed(feed.id, feed.title))
+                    AnimatedVisibility(
+                        visible = isExpanded,
+                        enter = expandVertically(
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 460f),
+                            expandFrom = Alignment.Top
+                        ) + fadeIn(tween(180)),
+                        exit = shrinkVertically(
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
+                            shrinkTowards = Alignment.Top
+                        ) + fadeOut(tween(120))
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            group.feeds.forEach { feed ->
+                                FlatFeedChildRow(
+                                    feed = feed,
+                                    isSelected = selectedFeedId == feed.id,
+                                    formattedCount = numFmt.format(feed.unreadCount),
+                                    bitmapLoader = bitmapLoader,
+                                    onClick = {
+                                        selectedFeedId = feed.id
+                                        onOpenScope(TimelineScope.Feed(feed.id, feed.title))
+                                    }
+                                )
                             }
-                        )
+                        }
                     }
                 }
             }
@@ -517,6 +1022,11 @@ private fun FlatFolderHeaderRow(
     onOpenFolder: () -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
+    val chevronAngle by animateFloatAsState(
+        targetValue = if (isExpanded) 90f else 0f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 520f),
+        label = "folder_chevron_angle"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -537,9 +1047,7 @@ private fun FlatFolderHeaderRow(
                     .clickable(onClick = onToggleExpand),
                 contentAlignment = Alignment.Center
             ) {
-                if (isExpanded) {
-                    MonochromeChevronDownGlyph(tint = palette.secondaryInk, size = 15.dp)
-                } else {
+                Box(modifier = Modifier.rotate(chevronAngle)) {
                     MonochromeChevronRightGlyph(tint = palette.secondaryInk, size = 15.dp)
                 }
             }
@@ -611,12 +1119,7 @@ private fun FlatFeedChildRow(
 }
 
 /**
- * iOS Reeder 5 Screen 2 (`AI · 前沿` / Date-Grouped Timeline):
- * - Top bar: `<` on left, `···` menu on right
- * - Indented left text axis (`56.dp` start) shared by scope header, date headers, and article text
- * - Left gutter `28.dp` rounded square thumbnail/favicon aligned beside article title
- * - Uppercase feed source + 24-hour `HH:mm` timestamp + 18sp title + single-line summary
- * - Bottom 5-item thumb bar: `✔` (Mark All Read) | `★  [ ● UNREAD ]  ≡` | `🔍` (Search)
+ * iOS Reeder 5 Screen 2 (`AI · 前沿` / Date-Grouped Timeline) with preserved scroll position.
  */
 @Composable
 private fun DateGroupedTimelineScreen(
@@ -625,6 +1128,7 @@ private fun DateGroupedTimelineScreen(
     authoritativeUnreadCount: Int,
     state: ReedFlowUiState,
     bitmapLoader: RemoteBitmapLoader,
+    isTopActiveLayer: Boolean,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -636,10 +1140,24 @@ private fun DateGroupedTimelineScreen(
     onSwipeLeft: (ArticleItem) -> Unit,
     onSelectBottomFilter: (FeedFilter) -> Unit
 ) {
-    BackHandler(onBack = onBack)
+    // Only intercept back here when search bar is open; otherwise Root's PredictiveBackHandler
+    // drives 120Hz interactive parallax swipe-back!
+    BackHandler(enabled = isTopActiveLayer && state.isSearchActive) {
+        onToggleSearch()
+    }
+
     val palette = LocalReedFlowPalette.current
     var showOverflowMenu by remember { mutableStateOf(false) }
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val listState = rememberLazyListState()
+    var lastScrolledScope by remember { mutableStateOf<TimelineScope?>(null) }
+
+    LaunchedEffect(scope) {
+        if (lastScrolledScope != null && lastScrolledScope != scope) {
+            listState.scrollToItem(0)
+        }
+        lastScrolledScope = scope
+    }
 
     val groupedByDate = remember(visibleArticles) {
         val zone = ZoneId.systemDefault()
@@ -662,7 +1180,6 @@ private fun DateGroupedTimelineScreen(
         }
     }
 
-    // Shared left text column offset: 16dp outer padding + 28dp left avatar + 12dp gap = 56dp
     val textAxisStart = 56.dp
 
     Scaffold(
@@ -732,7 +1249,11 @@ private fun DateGroupedTimelineScreen(
                     }
                 }
 
-                if (state.isSearchActive) {
+                AnimatedVisibility(
+                    visible = state.isSearchActive,
+                    enter = expandVertically(spring(dampingRatio = 1f, stiffness = 480f)) + fadeIn(tween(160)),
+                    exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 500f)) + fadeOut(tween(120))
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -771,6 +1292,7 @@ private fun DateGroupedTimelineScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -839,25 +1361,33 @@ private fun DateGroupedTimelineScreen(
                     }
 
                     items(itemsInDate, key = { "art-${it.id}" }) { article ->
-                        SwipeableTimelineRow(
-                            rightSwipeAction = state.preferences.swipeRightAction,
-                            leftSwipeAction = state.preferences.swipeLeftAction,
-                            isUnread = article.isUnread,
-                            isStarred = article.isStarred,
-                            rowBackground = palette.timelineBg,
-                            onTriggerAction = { action ->
-                                if (action == state.preferences.swipeRightAction) {
-                                    onSwipeRight(article)
-                                } else {
-                                    onSwipeLeft(article)
-                                }
-                            }
-                        ) {
-                            TimelineArticleRowContent(
-                                article = article,
-                                bitmapLoader = bitmapLoader,
-                                onClick = { onOpenArticle(article) }
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(180),
+                                placementSpec = spring(dampingRatio = 1f, stiffness = 460f),
+                                fadeOutSpec = tween(140)
                             )
+                        ) {
+                            SwipeableTimelineRow(
+                                rightSwipeAction = state.preferences.swipeRightAction,
+                                leftSwipeAction = state.preferences.swipeLeftAction,
+                                isUnread = article.isUnread,
+                                isStarred = article.isStarred,
+                                rowBackground = palette.timelineBg,
+                                onTriggerAction = { action ->
+                                    if (action == state.preferences.swipeRightAction) {
+                                        onSwipeRight(article)
+                                    } else {
+                                        onSwipeLeft(article)
+                                    }
+                                }
+                            ) {
+                                TimelineArticleRowContent(
+                                    article = article,
+                                    bitmapLoader = bitmapLoader,
+                                    onClick = { onOpenArticle(article) }
+                                )
+                            }
                         }
                     }
                 }
@@ -887,7 +1417,6 @@ private fun TimelineArticleRowContent(
             .padding(start = 16.dp, end = 18.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.Top
     ) {
-        // Left gutter 28dp rounded-square thumbnail/favicon aligned beside the title row
         Box(modifier = Modifier.padding(top = 18.dp)) {
             TimelineLeftAvatar(
                 feedTitle = article.feedTitle,
@@ -901,7 +1430,6 @@ private fun TimelineArticleRowContent(
         Spacer(modifier = Modifier.width(12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            // Top metadata row: UPPERCASE Feed Title on left, 24h HH:mm on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -933,7 +1461,6 @@ private fun TimelineArticleRowContent(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            // Clean 18sp Article Title
             Text(
                 text = article.title,
                 style = MaterialTheme.typography.titleMedium.copy(
@@ -944,7 +1471,6 @@ private fun TimelineArticleRowContent(
                 overflow = TextOverflow.Ellipsis
             )
 
-            // Single-line muted summary excerpt matching iOS Reeder
             if (article.summary.isNotBlank()) {
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(

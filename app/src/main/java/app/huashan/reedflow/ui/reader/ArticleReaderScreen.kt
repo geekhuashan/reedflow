@@ -3,7 +3,19 @@ package app.huashan.reedflow.ui.reader
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -100,27 +112,14 @@ fun ArticleReaderScreen(
     onSelectAppearance: (AppearanceMode) -> Unit,
     onNextArticle: () -> Unit
 ) {
-    BackHandler(onBack = onClose)
+    // Only intercept back when the `···` typography panel is open; otherwise Root's
+    // PredictiveBackHandler drives 120Hz finger-following parallax pop back to Timeline!
+    var showMorePanel by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showMorePanel) {
+        showMorePanel = false
+    }
     val palette = LocalReedFlowPalette.current
     val context = LocalContext.current
-    var showMorePanel by rememberSaveable { mutableStateOf(false) }
-    val scrollState = rememberScrollState()
-
-    LaunchedEffect(article.id) {
-        scrollState.scrollTo(0)
-    }
-
-    val blocks = remember(article.id, article.activeHtml) {
-        HtmlArticleParser.parseBlocks(article.activeHtml, article.articleUrl)
-    }
-
-    val dateHeader = remember(article.publishedEpochMs) {
-        val fmt = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy 'AT' HH:mm", Locale.US)
-        Instant.ofEpochMilli(article.publishedEpochMs)
-            .atZone(ZoneId.systemDefault())
-            .format(fmt)
-            .uppercase(Locale.US)
-    }
 
     val bodyTextStyle = TextStyle(
         fontFamily = readerFontFamily,
@@ -211,7 +210,11 @@ fun ArticleReaderScreen(
                 }
 
                 // Collapsible Typography, Open-Source Font & Open-in-Browser Sheet (toggled via `···`)
-                AnimatedVisibility(visible = showMorePanel) {
+                AnimatedVisibility(
+                    visible = showMorePanel,
+                    enter = expandVertically(spring(dampingRatio = 1f, stiffness = 480f)) + fadeIn(tween(170)),
+                    exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 520f)) + fadeOut(tween(120))
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -455,37 +458,77 @@ fun ArticleReaderScreen(
             }
         }
     ) { innerPadding ->
-        SelectionContainer {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 22.dp, vertical = 18.dp)
-            ) {
-                // Uppercase tracked timestamp ("SATURDAY, SEPTEMBER 12, 2026 AT 00:28")
-                Text(
-                    text = dateHeader,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.25.sp
-                    ),
-                    color = palette.mutedInk
-                )
-                Spacer(modifier = Modifier.height(10.dp))
+        val pageEasing = remember { CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f) }
+        AnimatedContent(
+            targetState = article,
+            contentKey = { it.id },
+            transitionSpec = {
+                (slideInVertically(
+                    animationSpec = tween(260, easing = pageEasing),
+                    initialOffsetY = { it / 7 }
+                ) + fadeIn(tween(220)) togetherWith slideOutVertically(
+                    animationSpec = tween(200, easing = pageEasing),
+                    targetOffsetY = { -it / 8 }
+                ) + fadeOut(tween(150))).using(SizeTransform(clip = true))
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            label = "reader_article_page_glide"
+        ) { currentArticle ->
+            val articleScroll = rememberScrollState()
+            val blocks = remember(currentArticle.id, currentArticle.activeHtml) {
+                HtmlArticleParser.parseBlocks(currentArticle.activeHtml, currentArticle.articleUrl)
+            }
+            val dateHeader = remember(currentArticle.publishedEpochMs) {
+                val fmt = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy 'AT' HH:mm", Locale.US)
+                Instant.ofEpochMilli(currentArticle.publishedEpochMs)
+                    .atZone(ZoneId.systemDefault())
+                    .format(fmt)
+                    .uppercase(Locale.US)
+            }
 
-                // Bold Editorial Headline
-                Text(
-                    text = article.title,
-                    style = headlineTextStyle
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Two-line uppercase muted byline (NO horizontal divider rule — pure Reeder airy gap)
-                if (article.author.isNotBlank()) {
+            SelectionContainer {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(articleScroll)
+                        .padding(horizontal = 22.dp, vertical = 18.dp)
+                ) {
+                    // Uppercase tracked timestamp ("SATURDAY, SEPTEMBER 12, 2026 AT 00:28")
                     Text(
-                        text = article.author.uppercase(Locale.getDefault()),
+                        text = dateHeader,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.25.sp
+                        ),
+                        color = palette.mutedInk
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Bold Editorial Headline
+                    Text(
+                        text = currentArticle.title,
+                        style = headlineTextStyle
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Two-line uppercase muted byline (NO horizontal divider rule — pure Reeder airy gap)
+                    if (currentArticle.author.isNotBlank()) {
+                        Text(
+                            text = currentArticle.author.uppercase(Locale.getDefault()),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.3.sp
+                            ),
+                            color = palette.mutedInk
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                    }
+                    Text(
+                        text = currentArticle.feedTitle.uppercase(Locale.getDefault()),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
@@ -493,17 +536,6 @@ fun ArticleReaderScreen(
                         ),
                         color = palette.mutedInk
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                }
-                Text(
-                    text = article.feedTitle.uppercase(Locale.getDefault()),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.3.sp
-                    ),
-                    color = palette.mutedInk
-                )
 
                 Spacer(modifier = Modifier.height(28.dp))
 
@@ -656,6 +688,7 @@ fun ArticleReaderScreen(
                 }
 
                 Spacer(modifier = Modifier.height(32.dp))
+                }
             }
         }
     }

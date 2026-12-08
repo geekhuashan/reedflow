@@ -1,6 +1,9 @@
 package app.huashan.reedflow.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -10,6 +13,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -322,18 +329,33 @@ fun MonochromeBottomFilterStrip(
             }
         }
 
-        // Centered 3-item Filter Cluster (`★   [ ● UNREAD ]   ≡`)
+        // Centered 3-item Filter Cluster (`★   [ ● UNREAD ]   ≡`) with silky spring capsule morph
+        val pillSpring = remember {
+            spring<Color>(stiffness = Spring.StiffnessMediumLow)
+        }
         Row(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 440f
+                    )
+                ),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1. Starred (solid small star when inactive; capsule pill when active)
+            // 1. Starred
             val starSelected = activeFilter == FeedFilter.STARRED
+            val starBg by animateColorAsState(
+                targetValue = if (starSelected) palette.elevatedBg else Color.Transparent,
+                animationSpec = pillSpring,
+                label = "star_pill_bg"
+            )
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (starSelected) palette.elevatedBg else Color.Transparent)
+                    .background(starBg)
                     .clickable { onSelectFilter(FeedFilter.STARRED) }
                     .padding(
                         horizontal = if (starSelected) 16.dp else 10.dp,
@@ -347,23 +369,38 @@ fun MonochromeBottomFilterStrip(
                         tint = palette.secondaryInk,
                         size = 15.dp
                     )
-                    if (starSelected) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "STARRED",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryInk
+                    AnimatedVisibility(
+                        visible = starSelected,
+                        enter = fadeIn(tween(180)) + expandHorizontally(
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 460f)
+                        ),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 480f)
                         )
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "STARRED",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryInk
+                            )
+                        }
                     }
                 }
             }
 
             // 2. Unread (full stadium capsule `[ ● UNREAD ]`)
             val unreadSelected = activeFilter == FeedFilter.UNREAD
+            val unreadBg by animateColorAsState(
+                targetValue = if (unreadSelected) palette.elevatedBg else Color.Transparent,
+                animationSpec = pillSpring,
+                label = "unread_pill_bg"
+            )
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (unreadSelected) palette.elevatedBg else Color.Transparent)
+                    .background(unreadBg)
                     .clickable { onSelectFilter(FeedFilter.UNREAD) }
                     .padding(
                         horizontal = if (unreadSelected) 16.dp else 10.dp,
@@ -378,23 +415,38 @@ fun MonochromeBottomFilterStrip(
                             .clip(CircleShape)
                             .background(palette.secondaryInk)
                     )
-                    if (unreadSelected) {
-                        Spacer(modifier = Modifier.width(7.dp))
-                        Text(
-                            text = "UNREAD",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryInk
+                    AnimatedVisibility(
+                        visible = unreadSelected,
+                        enter = fadeIn(tween(180)) + expandHorizontally(
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 460f)
+                        ),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 480f)
                         )
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(modifier = Modifier.width(7.dp))
+                            Text(
+                                text = "UNREAD",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryInk
+                            )
+                        }
                     }
                 }
             }
 
             // 3. All Items (3 staggered ragged-right bars `≡`)
             val allSelected = activeFilter == FeedFilter.ALL
+            val allBg by animateColorAsState(
+                targetValue = if (allSelected) palette.elevatedBg else Color.Transparent,
+                animationSpec = pillSpring,
+                label = "all_pill_bg"
+            )
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (allSelected) palette.elevatedBg else Color.Transparent)
+                    .background(allBg)
                     .clickable { onSelectFilter(FeedFilter.ALL) }
                     .padding(
                         horizontal = if (allSelected) 16.dp else 10.dp,
@@ -407,13 +459,23 @@ fun MonochromeBottomFilterStrip(
                         tint = palette.secondaryInk,
                         size = 15.dp
                     )
-                    if (allSelected) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "ALL",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryInk
+                    AnimatedVisibility(
+                        visible = allSelected,
+                        enter = fadeIn(tween(180)) + expandHorizontally(
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 460f)
+                        ),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 480f)
                         )
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "ALL",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryInk
+                            )
+                        }
                     }
                 }
             }
