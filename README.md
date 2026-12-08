@@ -2,12 +2,15 @@
 
 面向 **Google Play** 打造的高品质纯原生 Android RSS 阅读器（`app.huashan.reedflow`），致敬经典极简阅读流与纸感排版体验。
 
-## 核心设计目标
+## 核心设计目标（已于 Stitch 定稿）
 
-1. **温润纸感与高刷排版**：暖调羊皮纸日间模式与深邃墨黑夜间模式，针对中英文混排、字重对比与行高做精细调校。
-2. **直觉化阅读流（Starred / Unread / All）**：顶部/底部三态瞬时切换（星标、未读、全部），配合高帧率左右滑动手势完成「已读/未读」与「星标收藏」。
-3. **离线优先（Local-First）**：基于本地数据库缓存订阅源、正文与阅读状态，弱网与飞行模式下秒开秒读；后续可扩展 OPML 导入导出及 FreshRSS / Fever / Feedbin 同步协议。
-4. **Google Play 合规与轻量交付**：原生 Kotlin + Jetpack Compose 构建，默认适配 Android 15+ Edge-to-Edge 全屏规范、R8 深度体积压缩与 `.aab`（Android App Bundle）分发。
+1. **纯正无彩色极简灰阶（Pure Monochrome Gray）**：零彩色品牌大按钮、零套娃白卡片框；三阶哑光灰（`#EBEBEB` 订阅层 / `#F6F6F6` 日期分组列表层 / `#FAFAFA` 正文阅读层）与暗色夜间版（`#161618` / `#121214` / Pure OLED），界面唯一色彩仅来自订阅源 16px Favicon 与右侧 56×56 缩略图。
+2. **直觉化单手手势与顶栏四键**：底部三态切换条（`☆` / `[ ● UNREAD ]` / `☰`），列表右滑切换已读、左滑切换星标；正文页顶栏保留完整四键（`○` 未读、`☆` 星标、`BR` 英文仿生阅读词首加粗、`☰` 全文净化抽取）。
+3. **Miniflux 原生一等公民 + 多源兼容**：
+   - **Miniflux 原生 REST API v1**（`X-Auth-Token` / Basic Auth）：直连 `/v1/entries` 与 `/v1/feeds`，基于 `changed_at` / 正文长度自动刷新服务端 `crawler` 补抓后的全文，彻底消除 GReader 协议未读数漂移与旧摘要死缓存问题。
+   - **本地离线 RSS/Atom/JSON Feed + OPML 导入导出**：免登录开箱即用，保障离线秒开与 Google Play 提审体验。
+   - **Feedbin & Inoreader 云账号同步**：面向 Google Play 通用订阅用户。
+4. **Google Play 合规与轻量交付**：原生 Kotlin + Jetpack Compose 构建，默认适配 Android 15+ Edge-to-Edge 全屏规范、Android Keystore 凭据加密、R8 深度体积压缩与 `.aab`（Android App Bundle）分发。
 
 ## 工程结构
 
