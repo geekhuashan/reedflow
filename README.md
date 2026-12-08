@@ -5,6 +5,9 @@
 ## 核心设计目标（已于 Stitch 定稿）
 
 1. **纯正无彩色极简灰阶（Pure Monochrome Gray）**：零彩色品牌大按钮、零套娃白卡片框；三阶哑光灰（`#EBEBEB` 订阅层 / `#F6F6F6` 日期分组列表层 / `#FAFAFA` 正文阅读层）与暗色夜间版（`#161618` / `#121214` / Pure OLED），界面唯一色彩仅来自订阅源 16px Favicon 与右侧 56×56 缩略图。
+2. **全套 SIL OFL 1.1 开源中文字体内置（免系统默认思源黑体粗闷感）**：
+   - **界面与时间线列表**：内置 **更纱黑体（`Sarasa UI SC`）/ 霞鹜新晰黑（`LXGW Neo XiHei`）+ `Inter`**，中英文基线严格对齐；未读标题严控 `500 Medium` 清朗字重（禁用 `700` 糊笔粗体）。
+   - **长文阅读器三态切换（`晰黑 · 霞鹜文楷 · 思源宋体`）**：默认提供 **霞鹜文楷屏幕阅读版（`LXGW WenKai Screen`）** 温润人文排版与 **思源宋体（`Source Han Serif SC`）+ `Literata`** 刊物衬线排版，全部基于 SIL Open Font License 1.1，Google Play 商业上架零版权风险。
 2. **直觉化单手手势与顶栏四键**：底部三态切换条（`☆` / `[ ● UNREAD ]` / `☰`），列表右滑切换已读、左滑切换星标；正文页顶栏保留完整四键（`○` 未读、`☆` 星标、`BR` 英文仿生阅读词首加粗、`☰` 全文净化抽取）。
 3. **Miniflux 原生一等公民 + 多源兼容**：
    - **Miniflux 原生 REST API v1**（`X-Auth-Token` / Basic Auth）：直连 `/v1/entries` 与 `/v1/feeds`，基于 `changed_at` / 正文长度自动刷新服务端 `crawler` 补抓后的全文，彻底消除 GReader 协议未读数漂移与旧摘要死缓存问题。
