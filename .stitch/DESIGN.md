@@ -19,21 +19,19 @@ An ultra-restrained, 100% achromatic matte-gray reading interface directly inspi
 - **Muted Metadata Pewter** (`#98989D`) — Uppercase date section headers (`FRIDAY, OCTOBER 2, 2026`), `Syncing...` status text, right-aligned unread counts (`9,015`, `218`), and `3:00 PM` timestamps.
 - **Whisper Hairline** (`#E0E0E2`) — Optional `0.5px` subtle divider between date groups and toolbars; zero drop shadows anywhere.
 
-## 3. Open-Source CJK Typography System (100% SIL OFL 1.1 · Google Play Commercial-Safe)
+## 3. Open-Source CJK Typography & Lightweight Delivery (100% SIL OFL 1.1)
 
-To eliminate the stiff, blocky, muddy look of default Android `Noto Sans CJK` (`700` bold), ReedFlow bundles a curated **SIL Open Font License 1.1** Chinese typography suite directly in `app/src/main/res/font/`:
+To keep the Google Play `.aab` download lightweight (~8–10 MB) while eliminating the blocky look of default Android `Noto Sans CJK` (`700` bold), ReedFlow splits UI and Reader typography with on-demand font caching:
 
-- **UI & Timeline Sans-Serif — 更纱黑体 (`Sarasa UI SC`) / 霞鹜新晰黑 (`LXGW Neo XiHei`) + `Inter`:**
-  - Open-source humanist sans-serif with airy counters, slender strokes, and native CJK–Latin baseline alignment.
-  - **Anti-Muddiness CJK Weight Rule:** **NEVER** apply `700` (`Bold`) or `800` to Chinese UI headers or timeline article titles. Unread article titles strictly use **`500` (`Medium`)** (or `550` variable weight) with `+0.015em` letter-spacing and `1.45` line-height; folder headers use `600` (`SemiBold`); read titles, feed names, and summaries use `400` (`Regular`).
-  - Directory Title (`ReedFlow` / `中文资讯`): `22px` SemiBold (`600`), `#1F1F1F`, paired with `11px` `#98989D` `Syncing...` subtitle.
-  - Date Group Header: `10.5px` Medium (`500`), uppercase, `+0.06em` letter-spacing, `#8E8E93` (`Inter` tabular numerals).
-  - Timeline Article Title: `15px` Medium (`500`), `1.45` line-height, `+0.01em` tracking, `#1F1F1F`, 2–3 line clamp.
-  - Timeline Excerpt: `13px` Regular (`400`), `1.48` line-height, `#8A8A8E`, 2-line clamp.
-- **Long-Form Reader Switchable Open-Source Typefaces (`晰黑 · 文楷 · 宋体`):**
-  1. **霞鹜文楷屏幕阅读版 (`LXGW WenKai Screen`, SIL OFL 1.1; Stitch Web preview via `LXGW WenKai TC`):** Default warm humanist reading typeface tuned specifically for mobile screen pixel density — Headline `24px` (`700`), Body `17.5px` (`400`, `1.88` line-height).
-  2. **思源宋体 (`Source Han Serif SC` / `Noto Serif SC`, SIL OFL 1.1) + `Literata`:** Magazine-grade editorial serif — Headline `23px` SemiBold (`600`), Body `17px` Regular (`400`, `1.85` line-height).
-  3. **霞鹜新晰黑 / 更纱黑体 (`LXGW Neo XiHei` / `Sarasa UI SC`, SIL OFL 1.1):** Clean modern sans-serif reading option (`16.5px`, `1.8` line-height).
+- **UI & Timeline Lists (System / Clean Sans-Serif + Strict `500` Medium Weight Discipline):**
+  - Navigation directories, folder lists, and timeline rows use crisp sans-serif (`Inter` + clean system CJK sans; optional sync with downloaded `LXGW Neo XiHei`).
+  - **Anti-Muddiness CJK Weight Rule:** **NEVER** apply `700` (`Bold`) or `800` to Chinese UI headers or timeline article titles. Unread article titles strictly use **`500` (`Medium`)** with `+0.015em` letter-spacing and `1.45` line-height; folder headers use `600` (`SemiBold`); read titles, feed names, and summaries use `400` (`Regular`).
+- **Long-Form Article Reader — Built-in `霞鹜文楷` Default + On-Demand Open-Source Font Cache:**
+  1. **内置默认：`霞鹜文楷屏幕阅读版` (`LXGW WenKai Screen`, SIL OFL 1.1, bundled in `app/src/main/res/font/`):** Zero-network out-of-the-box default for article headlines (`24px`, `1.42` line-height) and long-form body copy (`17.5px`, `1.88` line-height).
+  2. **按需下载缓存（On-Demand Cached in `filesDir/fonts/` via `Font(File)`）：**
+     - **`霞鹜新晰黑` (`LXGW Neo XiHei`, SIL OFL 1.1):** Clean modern humanist sans-serif downloaded once on first tap (`↓`) and cached offline permanently.
+     - **`思源宋体` (`Source Han Serif SC` / `Noto Serif SC`, SIL OFL 1.1) + `Literata`:** Magazine-grade editorial serif downloaded once on first tap (`↓`) and cached offline permanently.
+  3. **系统字体 (`System Sans`):** Zero-overhead fallback option.
 
 ## 4. Signature Flat Component Patterns
 
