@@ -1,0 +1,428 @@
+package app.huashan.reedflow.sync
+
+import app.huashan.reedflow.data.PendingSyncRecord
+import app.huashan.reedflow.engine.FeedAndOpmlParser
+import app.huashan.reedflow.engine.HtmlArticleParser
+import app.huashan.reedflow.model.MinifluxAuthMode
+import app.huashan.reedflow.model.PendingSyncOperation
+import okhttp3.Credentials
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+
+data class MinifluxRemoteFeed(
+    val remoteId: String,
+    val folderTitle: String,
+    val title: String,
+    val feedUrl: String,
+    val siteUrl: String,
+    val iconUrl: String
+)
+
+data class MinifluxRemoteEntry(
+    val remoteId: String,
+    val feedRemoteId: String,
+    val title: String,
+    val author: String,
+    val articleUrl: String,
+    val summary: String,
+    val contentHtml: String,
+    val thumbnailUrl: String?,
+    val publishedEpochMs: Long,
+    val changedAt: String,
+    val isUnread: Boolean,
+    val isStarred: Boolean
+)
+
+data class MinifluxSyncSnapshot(
+    val feeds: List<MinifluxRemoteFeed>,
+    val entries: List<MinifluxRemoteEntry>,
+    val authoritativeUnreadIds: Set<String>,
+    val completeUnreadSnapshot: Boolean
+)
+
+class MinifluxSyncClient(private val httpClient: OkHttpClient) {
+
+    fun normalizeBaseUrl(rawUrl: String): String {
+        var clean = rawUrl.trim().trimEnd('/')
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+            clean = "https://$clean"
+        }
+        if (clean.endsWith("/v1")) {
+            clean = clean.removeSuffix("/v1")
+        }
+        return clean
+    }
+
+    fun verifyMe(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String
+    ): String {
+        val base = normalizeBaseUrl(serverUrl)
+        val req = authorizedBuilder("$base/v1/me", authMode, username, credentialValue)
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                error("Miniflux HTTP ${resp.code}: check Server URL or API Key")
+            }
+            val body = resp.body?.string().orEmpty()
+            val obj = JSONObject(body)
+            return obj.optString("username").ifBlank { "miniflux" }
+        }
+    }
+
+    fun syncSnapshot(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String
+    ): MinifluxSyncSnapshot {
+        val base = normalizeBaseUrl(serverUrl)
+        val feeds = fetchFeeds(base, authMode, username, credentialValue)
+
+        val entriesById = linkedMapOf<String, MinifluxRemoteEntry>()
+        val unreadIds = mutableSetOf<String>()
+        var offset = 0
+        val pageSize = 250
+        var totalUnread = 0
+        var fetchedAllUnread = true
+
+        while (offset < 1500) {
+            val pageObj = getJsonObject(
+                url = "$base/v1/entries?status=unread&order=published_at&direction=desc&limit=$pageSize&offset=$offset",
+                authMode = authMode,
+                username = username,
+                credentialValue = credentialValue
+            )
+            totalUnread = pageObj.optInt("total", 0)
+            val arr = pageObj.optJSONArray("entries") ?: JSONArray()
+            if (arr.length() == 0) break
+            for (i in 0 until arr.length()) {
+                val parsed = parseEntryJson(arr.getJSONObject(i))
+                entriesById[parsed.remoteId] = parsed
+                unreadIds += parsed.remoteId
+            }
+            offset += arr.length()
+            if (offset >= totalUnread) break
+        }
+        if (totalUnread > 1500) {
+            fetchedAllUnread = false
+        }
+
+        // Fetch starred entries
+        val starredObj = getJsonObject(
+            url = "$base/v1/entries?starred=true&order=published_at&direction=desc&limit=200",
+            authMode = authMode,
+            username = username,
+            credentialValue = credentialValue
+        )
+        val starredArr = starredObj.optJSONArray("entries") ?: JSONArray()
+        for (i in 0 until starredArr.length()) {
+            val parsed = parseEntryJson(starredArr.getJSONObject(i))
+            entriesById[parsed.remoteId] = parsed
+            if (parsed.isUnread) unreadIds += parsed.remoteId
+        }
+
+        // Fetch recently updated read entries (ordered by changed_at so crawler full-text updates refresh!)
+        val recentReadObj = getJsonObject(
+            url = "$base/v1/entries?status=read&order=changed_at&direction=desc&limit=100",
+            authMode = authMode,
+            username = username,
+            credentialValue = credentialValue
+        )
+        val recentReadArr = recentReadObj.optJSONArray("entries") ?: JSONArray()
+        for (i in 0 until recentReadArr.length()) {
+            val parsed = parseEntryJson(recentReadArr.getJSONObject(i))
+            if (!entriesById.containsKey(parsed.remoteId)) {
+                entriesById[parsed.remoteId] = parsed
+            }
+        }
+
+        return MinifluxSyncSnapshot(
+            feeds = feeds,
+            entries = entriesById.values.toList(),
+            authoritativeUnreadIds = unreadIds,
+            completeUnreadSnapshot = fetchedAllUnread
+        )
+    }
+
+    fun pushPendingActions(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        actions: List<PendingSyncRecord>
+    ): List<Long> {
+        if (actions.isEmpty()) return emptyList()
+        val base = normalizeBaseUrl(serverUrl)
+        val completedRecordIds = mutableListOf<Long>()
+
+        val markReadPairs = actions.filter { it.operation == PendingSyncOperation.MARK_READ }
+        val markUnreadPairs = actions.filter { it.operation == PendingSyncOperation.MARK_UNREAD }
+
+        if (markReadPairs.isNotEmpty()) {
+            if (updateEntryStatuses(base, authMode, username, credentialValue, markReadPairs.mapNotNull { it.entryRemoteId.toLongOrNull() }, "read")) {
+                completedRecordIds += markReadPairs.map { it.id }
+            }
+        }
+        if (markUnreadPairs.isNotEmpty()) {
+            if (updateEntryStatuses(base, authMode, username, credentialValue, markUnreadPairs.mapNotNull { it.entryRemoteId.toLongOrNull() }, "unread")) {
+                completedRecordIds += markUnreadPairs.map { it.id }
+            }
+        }
+
+        // Star / Unstar: Miniflux uses PUT /v1/entries/{id}/bookmark (toggle), so verify current bookmark state first
+        val starActions = actions.filter {
+            it.operation == PendingSyncOperation.STAR || it.operation == PendingSyncOperation.UNSTAR
+        }
+        for (act in starActions) {
+            val numericId = act.entryRemoteId.toLongOrNull()
+            if (numericId == null) {
+                completedRecordIds += act.id
+                continue
+            }
+            val ok = runCatching {
+                val entryJson = getJsonObject(
+                    url = "$base/v1/entries/$numericId",
+                    authMode = authMode,
+                    username = username,
+                    credentialValue = credentialValue
+                )
+                val currentlyStarred = entryJson.optBoolean("starred", false)
+                val desiredStarred = act.operation == PendingSyncOperation.STAR
+                if (currentlyStarred != desiredStarred) {
+                    val req = authorizedBuilder("$base/v1/entries/$numericId/bookmark", authMode, username, credentialValue)
+                        .put("".toRequestBody(JSON_MEDIA))
+                        .build()
+                    httpClient.newCall(req).execute().use { it.isSuccessful }
+                } else {
+                    true
+                }
+            }.getOrDefault(false)
+
+            if (ok) completedRecordIds += act.id
+        }
+
+        return completedRecordIds
+    }
+
+    /**
+     * Triggers Miniflux server-side Readability crawler via PUT /v1/entries/{id}/fetch-content.
+     */
+    fun fetchOriginalContentFromServer(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        entryRemoteId: String
+    ): String? {
+        val base = normalizeBaseUrl(serverUrl)
+        val numericId = entryRemoteId.toLongOrNull() ?: return null
+        val req = authorizedBuilder("$base/v1/entries/$numericId/fetch-content", authMode, username, credentialValue)
+            .put("".toRequestBody(JSON_MEDIA))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val body = resp.body?.string().orEmpty()
+            return JSONObject(body).optString("content").takeIf { it.isNotBlank() }
+        }
+    }
+
+    fun createSubscription(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        feedUrl: String,
+        folderTitle: String
+    ): Long? {
+        val base = normalizeBaseUrl(serverUrl)
+        val categoryId = resolveOrCreateCategoryId(base, authMode, username, credentialValue, folderTitle)
+        val payload = JSONObject().apply {
+            put("feed_url", feedUrl)
+            if (categoryId != null) put("category_id", categoryId)
+        }
+        val req = authorizedBuilder("$base/v1/feeds", authMode, username, credentialValue)
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Miniflux subscribe failed (HTTP ${resp.code})")
+            val body = resp.body?.string().orEmpty()
+            return JSONObject(body).optLong("feed_id").takeIf { it > 0L }
+        }
+    }
+
+    private fun resolveOrCreateCategoryId(
+        base: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        folderTitle: String
+    ): Long? {
+        val cleanTitle = folderTitle.trim().ifBlank { return null }
+        val catsReq = authorizedBuilder("$base/v1/categories", authMode, username, credentialValue).get().build()
+        httpClient.newCall(catsReq).execute().use { resp ->
+            if (resp.isSuccessful) {
+                val arr = JSONArray(resp.body?.string().orEmpty())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    if (obj.optString("title").equals(cleanTitle, ignoreCase = true)) {
+                        return obj.optLong("id")
+                    }
+                }
+            }
+        }
+        val createReq = authorizedBuilder("$base/v1/categories", authMode, username, credentialValue)
+            .post(JSONObject().put("title", cleanTitle).toString().toRequestBody(JSON_MEDIA))
+            .build()
+        return httpClient.newCall(createReq).execute().use { resp ->
+            if (resp.isSuccessful) JSONObject(resp.body?.string().orEmpty()).optLong("id") else null
+        }
+    }
+
+    private fun updateEntryStatuses(
+        base: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        ids: List<Long>,
+        status: String
+    ): Boolean {
+        if (ids.isEmpty()) return true
+        val payload = JSONObject().apply {
+            put("entry_ids", JSONArray(ids))
+            put("status", status)
+        }
+        val req = authorizedBuilder("$base/v1/entries", authMode, username, credentialValue)
+            .put(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    private fun fetchFeeds(
+        base: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String
+    ): List<MinifluxRemoteFeed> {
+        val req = authorizedBuilder("$base/v1/feeds", authMode, username, credentialValue).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Miniflux feeds HTTP ${resp.code}")
+            val arr = JSONArray(resp.body?.string().orEmpty())
+            val out = mutableListOf<MinifluxRemoteFeed>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val id = obj.optLong("id").toString()
+                val siteUrl = obj.optString("site_url")
+                val feedUrl = obj.optString("feed_url")
+                val catTitle = obj.optJSONObject("category")?.optString("title").orEmpty()
+                    .ifBlank { "Subscriptions" }
+                val originFavicon = deriveOriginFaviconUrl(siteUrl.ifBlank { feedUrl })
+                out += MinifluxRemoteFeed(
+                    remoteId = id,
+                    folderTitle = catTitle,
+                    title = obj.optString("title").ifBlank { feedUrl },
+                    feedUrl = feedUrl,
+                    siteUrl = siteUrl,
+                    iconUrl = originFavicon
+                )
+            }
+            return out
+        }
+    }
+
+    private fun getJsonObject(
+        url: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String
+    ): JSONObject {
+        val req = authorizedBuilder(url, authMode, username, credentialValue).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Miniflux entries HTTP ${resp.code}")
+            return JSONObject(resp.body?.string().orEmpty())
+        }
+    }
+
+    private fun authorizedBuilder(
+        url: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String
+    ): Request.Builder {
+        val b = Request.Builder()
+            .url(url)
+            .header("User-Agent", "ReedFlow/1.0 (Android)")
+            .header("Accept", "application/json")
+        return when (authMode) {
+            MinifluxAuthMode.API_TOKEN -> b.header("X-Auth-Token", credentialValue.trim())
+            MinifluxAuthMode.BASIC_CREDENTIAL -> b.header(
+                "Authorization",
+                Credentials.basic(username.trim(), credentialValue)
+            )
+        }
+    }
+
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        fun parseEntryJson(obj: JSONObject): MinifluxRemoteEntry {
+            val id = obj.optLong("id").toString()
+            val feedId = obj.optLong("feed_id").toString()
+            val url = obj.optString("url")
+            val html = obj.optString("content")
+            val summary = HtmlArticleParser.plainTextSummary(html)
+            val publishedRaw = obj.optString("published_at")
+            val changedRaw = obj.optString("changed_at").ifBlank { publishedRaw }
+
+            var enclosureImage: String? = null
+            val enclosures = obj.optJSONArray("enclosures")
+            if (enclosures != null) {
+                for (i in 0 until enclosures.length()) {
+                    val enc = enclosures.optJSONObject(i) ?: continue
+                    val mime = enc.optString("mime_type")
+                    val encUrl = enc.optString("url")
+                    if (mime.startsWith("image/") && encUrl.isNotBlank()) {
+                        enclosureImage = encUrl
+                        break
+                    }
+                }
+            }
+            val thumb = enclosureImage ?: HtmlArticleParser.extractFirstImageUrl(html, url)
+
+            return MinifluxRemoteEntry(
+                remoteId = id,
+                feedRemoteId = feedId,
+                title = HtmlArticleParser.decodeEntities(obj.optString("title")).ifBlank { "Untitled" },
+                author = obj.optString("author"),
+                articleUrl = url,
+                summary = summary,
+                contentHtml = html.ifBlank { "<p>$summary</p>" },
+                thumbnailUrl = thumb,
+                publishedEpochMs = FeedAndOpmlParser.parseTimestampMs(publishedRaw),
+                changedAt = changedRaw,
+                isUnread = obj.optString("status", "unread") == "unread",
+                isStarred = obj.optBoolean("starred", false)
+            )
+        }
+
+        fun deriveOriginFaviconUrl(siteOrFeedUrl: String): String {
+            if (siteOrFeedUrl.isBlank()) return ""
+            return runCatching {
+                val uri = URI(siteOrFeedUrl)
+                val host = uri.host ?: return ""
+                val scheme = uri.scheme ?: "https"
+                "$scheme://$host/favicon.ico"
+            }.getOrDefault("")
+        }
+    }
+}

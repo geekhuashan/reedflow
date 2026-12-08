@@ -1,0 +1,251 @@
+package app.huashan.reedflow.engine
+
+import java.net.URI
+import kotlin.math.max
+
+sealed interface ArticleBlock {
+    data class Heading(val text: String, val level: Int) : ArticleBlock
+    data class Paragraph(val text: String) : ArticleBlock
+    data class PullQuote(val text: String) : ArticleBlock
+    data class CodeBlock(val code: String) : ArticleBlock
+    data class ListItem(val text: String, val bullet: String = "•") : ArticleBlock
+    data class Image(val url: String, val alt: String) : ArticleBlock
+    data object Divider : ArticleBlock
+}
+
+object HtmlArticleParser {
+
+    private val stripBlockRegex = Regex(
+        "(?is)<(script|style|noscript|svg|iframe|nav|footer|aside|form)\\b[^>]*>.*?</\\1>"
+    )
+    private val commentRegex = Regex("(?s)<!--.*?-->")
+    private val articleTagRegex = Regex("(?is)<article\\b[^>]*>(.*?)</article>")
+    private val mainTagRegex = Regex("(?is)<main\\b[^>]*>(.*?)</main>")
+    private val bodyTagRegex = Regex("(?is)<body\\b[^>]*>(.*?)</body>")
+    private val imgTagRegex = Regex("(?is)<img\\b([^>]*)>")
+    private val srcAttrRegex = Regex("""(?i)\b(?:src|data-src|data-original)\s*=\s*["']([^"']+)["']""")
+    private val altAttrRegex = Regex("""(?i)\balt\s*=\s*["']([^"']*)["']""")
+
+    private val blockTokenRegex = Regex(
+        "(?is)<(h[1-6]|blockquote|pre|li|hr|p|div)\\b[^>]*>(.*?)</\\1>|<(hr)\\b[^>]*/?>|<img\\b[^>]*>"
+    )
+
+    fun extractReadableHtml(rawDocumentHtml: String, baseUrl: String): String {
+        val noComments = commentRegex.replace(rawDocumentHtml, "")
+        val cleaned = stripBlockRegex.replace(noComments, "")
+
+        val candidate = articleTagRegex.findAll(cleaned)
+            .map { it.groupValues[1] }
+            .maxByOrNull { plainTextLength(it) }
+            ?.takeIf { plainTextLength(it) >= 120 }
+            ?: mainTagRegex.find(cleaned)?.groupValues?.get(1)
+                ?.takeIf { plainTextLength(it) >= 120 }
+            ?: bodyTagRegex.find(cleaned)?.groupValues?.get(1)
+            ?: cleaned
+
+        return absolutizeImgUrls(candidate.trim(), baseUrl)
+    }
+
+    fun parseBlocks(html: String, baseUrl: String = ""): List<ArticleBlock> {
+        if (html.isBlank()) return emptyList()
+        val sanitized = absolutizeImgUrls(
+            stripBlockRegex.replace(commentRegex.replace(html, ""), ""),
+            baseUrl
+        )
+
+        val blocks = mutableListOf<ArticleBlock>()
+        var matchedAny = false
+
+        for (match in blockTokenRegex.findAll(sanitized)) {
+            val full = match.value
+            val tag = match.groupValues[1].lowercase()
+            val inner = match.groupValues[2]
+
+            if (full.startsWith("<img", ignoreCase = true)) {
+                extractImageFromTag(full, baseUrl)?.let {
+                    blocks += it
+                    matchedAny = true
+                }
+                continue
+            }
+
+            if (tag == "hr" || match.groupValues[3].equals("hr", ignoreCase = true)) {
+                if (blocks.lastOrNull() != ArticleBlock.Divider) {
+                    blocks += ArticleBlock.Divider
+                }
+                matchedAny = true
+                continue
+            }
+
+            // Emit inline images found inside <p> or <div>
+            imgTagRegex.findAll(inner).forEach { imgMatch ->
+                extractImageFromTag(imgMatch.value, baseUrl)?.let { blocks += it }
+            }
+
+            when (tag) {
+                "h1", "h2", "h3", "h4", "h5", "h6" -> {
+                    val level = tag.drop(1).toIntOrNull() ?: 2
+                    val text = cleanInlineText(inner)
+                    if (text.isNotBlank()) {
+                        blocks += ArticleBlock.Heading(text, level)
+                        matchedAny = true
+                    }
+                }
+                "blockquote" -> {
+                    val text = cleanInlineText(inner)
+                    if (text.isNotBlank()) {
+                        blocks += ArticleBlock.PullQuote(text)
+                        matchedAny = true
+                    }
+                }
+                "pre" -> {
+                    val code = decodeEntities(
+                        inner.replace(Regex("(?is)<br\\s*/?>"), "\n")
+                            .replace(Regex("(?is)<[^>]+>"), "")
+                    ).trim('\n', '\r')
+                    if (code.isNotBlank()) {
+                        blocks += ArticleBlock.CodeBlock(code)
+                        matchedAny = true
+                    }
+                }
+                "li" -> {
+                    val text = cleanInlineText(inner)
+                    if (text.isNotBlank()) {
+                        blocks += ArticleBlock.ListItem(text)
+                        matchedAny = true
+                    }
+                }
+                "p" -> {
+                    val text = cleanInlineText(inner)
+                    if (text.isNotBlank()) {
+                        blocks += ArticleBlock.Paragraph(text)
+                        matchedAny = true
+                    }
+                }
+                "div" -> {
+                    // Only emit leaf divs that don't wrap nested block tags
+                    if (!inner.contains(Regex("(?i)<(p|div|blockquote|pre|ul|ol|h[1-6])\\b"))) {
+                        val text = cleanInlineText(inner)
+                        if (text.isNotBlank()) {
+                            blocks += ArticleBlock.Paragraph(text)
+                            matchedAny = true
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!matchedAny) {
+            sanitized.split(Regex("(?is)<br\\s*/?>\\s*<br\\s*/?>|\\n\\s*\\n"))
+                .map { cleanInlineText(it) }
+                .filter { it.isNotBlank() }
+                .forEach { blocks += ArticleBlock.Paragraph(it) }
+        }
+
+        return deduplicateAdjacent(blocks)
+    }
+
+    fun extractFirstImageUrl(html: String, baseUrl: String = ""): String? {
+        val m = imgTagRegex.find(html) ?: return null
+        return extractImageFromTag(m.value, baseUrl)?.url
+    }
+
+    fun plainTextSummary(html: String, maxChars: Int = 140): String {
+        val cleaned = stripBlockRegex.replace(commentRegex.replace(html, ""), " ")
+        val text = cleanInlineText(cleaned).replace(Regex("\\s+"), " ").trim()
+        return if (text.length <= maxChars) text else text.take(maxChars).trimEnd() + "…"
+    }
+
+    fun estimateReadingMinutes(htmlOrText: String): Int {
+        val text = plainTextSummary(htmlOrText, maxChars = 100_000)
+        val cjkChars = text.count { it.code in 0x4E00..0x9FFF }
+        val latinWords = Regex("[A-Za-z0-9]+").findAll(text).count()
+        val minutes = (cjkChars / 420.0) + (latinWords / 220.0)
+        return max(1, kotlin.math.ceil(minutes).toInt())
+    }
+
+    private fun plainTextLength(html: String): Int =
+        cleanInlineText(html).length
+
+    private fun extractImageFromTag(imgTag: String, baseUrl: String): ArticleBlock.Image? {
+        val attrs = imgTagRegex.find(imgTag)?.groupValues?.get(1) ?: imgTag
+        val rawSrc = srcAttrRegex.find(attrs)?.groupValues?.get(1)?.trim().orEmpty()
+        if (rawSrc.isBlank() || rawSrc.startsWith("data:image/gif") || rawSrc.contains("1x1")) {
+            return null
+        }
+        val resolved = resolveUrl(baseUrl, decodeEntities(rawSrc))
+        if (!resolved.startsWith("http://") && !resolved.startsWith("https://")) return null
+        val alt = decodeEntities(altAttrRegex.find(attrs)?.groupValues?.get(1).orEmpty()).trim()
+        return ArticleBlock.Image(url = resolved, alt = alt)
+    }
+
+    private fun absolutizeImgUrls(html: String, baseUrl: String): String {
+        if (baseUrl.isBlank()) return html
+        return imgTagRegex.replace(html) { match ->
+            val tag = match.value
+            srcAttrRegex.replace(tag) { srcMatch ->
+                val raw = srcMatch.groupValues[1]
+                val abs = resolveUrl(baseUrl, raw)
+                """src="$abs""""
+            }
+        }
+    }
+
+    fun resolveUrl(baseUrl: String, target: String): String {
+        if (target.isBlank()) return ""
+        if (target.startsWith("http://") || target.startsWith("https://")) return target
+        if (target.startsWith("//")) return "https:$target"
+        if (baseUrl.isBlank()) return target
+        return runCatching {
+            URI(baseUrl).resolve(target).toString()
+        }.getOrDefault(target)
+    }
+
+    private fun cleanInlineText(fragment: String): String {
+        val withLineBreaks = fragment
+            .replace(Regex("(?is)<br\\s*/?>"), "\n")
+            .replace(Regex("(?is)</p>"), "\n")
+        val stripped = withLineBreaks.replace(Regex("(?is)<[^>]+>"), "")
+        return decodeEntities(stripped)
+            .lines()
+            .joinToString("\n") { it.replace(Regex("[ \\t]+"), " ").trim() }
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    fun decodeEntities(input: String): String {
+        if (!input.contains('&')) return input
+        var out = input
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
+            .replace("&mdash;", "—")
+            .replace("&ndash;", "–")
+            .replace("&hellip;", "…")
+            .replace("&ldquo;", "“")
+            .replace("&rdquo;", "”")
+            .replace("&lsquo;", "‘")
+            .replace("&rsquo;", "’")
+            .replace("&middot;", "·")
+
+        out = Regex("&#x([0-9a-fA-F]+);").replace(out) { m ->
+            m.groupValues[1].toIntOrNull(16)?.let { code -> String(Character.toChars(code)) } ?: m.value
+        }
+        out = Regex("&#([0-9]+);").replace(out) { m ->
+            m.groupValues[1].toIntOrNull(10)?.let { code -> String(Character.toChars(code)) } ?: m.value
+        }
+        return out
+    }
+
+    private fun deduplicateAdjacent(blocks: List<ArticleBlock>): List<ArticleBlock> {
+        val out = mutableListOf<ArticleBlock>()
+        for (b in blocks) {
+            if (out.lastOrNull() != b) out += b
+        }
+        return out
+    }
+}

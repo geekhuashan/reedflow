@@ -12,185 +12,743 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.huashan.reedflow.model.AccountProvider
 import app.huashan.reedflow.model.ArticleItem
 import app.huashan.reedflow.model.FeedFilter
-import app.huashan.reedflow.model.SampleFeeds
-import app.huashan.reedflow.model.filterBy
-import app.huashan.reedflow.model.markRead
-import app.huashan.reedflow.model.toggleRead
-import app.huashan.reedflow.model.toggleStar
+import app.huashan.reedflow.model.FeedSubscription
+import app.huashan.reedflow.model.FolderGroup
+import app.huashan.reedflow.model.TimelineScope
+import app.huashan.reedflow.ui.ReedFlowRoute
+import app.huashan.reedflow.ui.ReedFlowUiState
+import app.huashan.reedflow.ui.ReedFlowViewModel
+import app.huashan.reedflow.ui.RemoteBitmapLoader
+import app.huashan.reedflow.ui.accounts.AddAndAccountsScreen
+import app.huashan.reedflow.ui.accounts.ConnectMinifluxScreen
+import app.huashan.reedflow.ui.accounts.PrivacyAndLicensesScreen
+import app.huashan.reedflow.ui.accounts.SettingsAndSyncScreen
+import app.huashan.reedflow.ui.components.FeedFaviconBadge
+import app.huashan.reedflow.ui.components.MonochromeBottomFilterStrip
+import app.huashan.reedflow.ui.components.MonochromeCheckCircleGlyph
+import app.huashan.reedflow.ui.components.MonochromeRefreshGlyph
+import app.huashan.reedflow.ui.components.MonochromeSearchGlyph
+import app.huashan.reedflow.ui.components.RemoteThumbnailBox
+import app.huashan.reedflow.ui.components.SwipeableTimelineRow
+import app.huashan.reedflow.ui.reader.ArticleReaderScreen
+import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
+import kotlinx.coroutines.delay
+import java.text.NumberFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Composable
-fun ReedFlowHomeScreen() {
-    var articles by rememberSaveable { mutableStateOf(SampleFeeds.initialArticles) }
-    var activeFilter by rememberSaveable { mutableStateOf(FeedFilter.UNREAD) }
-    var selectedArticleId by rememberSaveable { mutableStateOf<String?>(null) }
+fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
+    val state by viewModel.uiState.collectAsState()
+    val palette = LocalReedFlowPalette.current
 
-    val selectedArticle = articles.firstOrNull { it.id == selectedArticleId }
-    val visibleArticles = articles.filterBy(activeFilter)
-    val unreadCount = articles.count { it.isUnread }
+    LaunchedEffect(state.statusMessage) {
+        if (state.statusMessage != null) {
+            delay(3200)
+            viewModel.clearStatusMessage()
+        }
+    }
 
-    if (selectedArticle != null) {
-        BackHandler { selectedArticleId = null }
-        ArticleReaderView(
-            article = selectedArticle,
-            onBack = { selectedArticleId = null },
-            onToggleRead = { articles = articles.toggleRead(selectedArticle.id) },
-            onToggleStar = { articles = articles.toggleStar(selectedArticle.id) }
-        )
-        return
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (val route = state.route) {
+            ReedFlowRoute.Subscriptions -> {
+                SubscriptionsDirectoryScreen(
+                    state = state,
+                    bitmapLoader = viewModel.bitmapLoader,
+                    onRefresh = viewModel::refreshFeeds,
+                    onOpenSettings = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
+                    onOpenAdd = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts) },
+                    onOpenScope = viewModel::openTimeline,
+                    onToggleFolder = viewModel::toggleFolderCollapsed,
+                    onSelectBottomFilter = viewModel::setBottomFilter
+                )
+            }
+            is ReedFlowRoute.Timeline -> {
+                val visibleArticles = remember(state.articles, route.scope, state.bottomFilter, state.searchQuery) {
+                    filterTimelineArticles(state.articles, route.scope, state.bottomFilter, state.searchQuery)
+                }
+                DateGroupedTimelineScreen(
+                    scope = route.scope,
+                    visibleArticles = visibleArticles,
+                    state = state,
+                    bitmapLoader = viewModel.bitmapLoader,
+                    onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
+                    onRefresh = viewModel::refreshFeeds,
+                    onMarkAllRead = { viewModel.markVisibleRead(visibleArticles) },
+                    onToggleSearch = { viewModel.setSearchActive(!state.isSearchActive) },
+                    onSearchQueryChange = viewModel::setSearchQuery,
+                    onOpenArticle = { art -> viewModel.openArticle(art, route.scope) },
+                    onSwipeRight = { art -> viewModel.handleSwipe(art, state.preferences.swipeRightAction) },
+                    onSwipeLeft = { art -> viewModel.handleSwipe(art, state.preferences.swipeLeftAction) },
+                    onSelectBottomFilter = viewModel::setBottomFilter
+                )
+            }
+            is ReedFlowRoute.Reader -> {
+                val scopeArticles = remember(state.articles, route.returnScope, state.bottomFilter) {
+                    filterTimelineArticles(state.articles, route.returnScope, FeedFilter.ALL, "")
+                }
+                val article = state.articles.firstOrNull { it.id == route.articleId }
+                if (article == null) {
+                    viewModel.openTimeline(route.returnScope)
+                } else {
+                    val idx = scopeArticles.indexOfFirst { it.id == article.id }
+                    val nextArticle = scopeArticles.getOrNull(idx + 1)
+                    ArticleReaderScreen(
+                        article = article,
+                        preferences = state.preferences,
+                        fontStatus = state.fontStatus,
+                        readerFontFamily = state.activeReaderFontFamily,
+                        isExtractingFullText = state.isExtractingFullText,
+                        bitmapLoader = viewModel.bitmapLoader,
+                        hasNextArticle = nextArticle != null,
+                        onClose = { viewModel.openTimeline(route.returnScope) },
+                        onToggleRead = { viewModel.toggleArticleRead(article) },
+                        onToggleStar = { viewModel.toggleArticleStar(article) },
+                        onToggleBionicReading = viewModel::toggleBionicReading,
+                        onToggleFullText = { viewModel.toggleFullText(article) },
+                        onSelectFont = viewModel::selectReaderFont,
+                        onStepFontSize = viewModel::stepFontSize,
+                        onSelectAppearance = viewModel::setAppearanceMode,
+                        onNextArticle = {
+                            if (nextArticle != null) {
+                                viewModel.openArticle(nextArticle, route.returnScope)
+                            }
+                        }
+                    )
+                }
+            }
+            ReedFlowRoute.AddAndAccounts -> {
+                val localAcct = state.accounts.firstOrNull { it.provider == AccountProvider.LOCAL }
+                val localFeedCount = state.feeds.count { it.accountId == localAcct?.id }
+                AddAndAccountsScreen(
+                    accounts = state.accounts,
+                    existingFolders = state.feeds.map { it.folderTitle }.distinct(),
+                    localFeedCount = localFeedCount,
+                    isDiscovering = state.isDiscoveringFeed,
+                    discoveredCandidate = state.discoveredCandidate,
+                    isConnectingAccount = state.isConnectingAccount,
+                    bitmapLoader = viewModel.bitmapLoader,
+                    onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
+                    onDiscoverUrl = viewModel::discoverFeed,
+                    onClearDiscovered = viewModel::clearDiscoveredCandidate,
+                    onSubscribe = viewModel::subscribeDiscoveredFeed,
+                    onOpenConnectMiniflux = { viewModel.navigateTo(ReedFlowRoute.ConnectMiniflux) },
+                    onConnectFeedbin = viewModel::connectFeedbin,
+                    onConnectInoreader = viewModel::connectInoreader,
+                    onImportOpmlText = viewModel::importOpmlXml,
+                    onProvideExportOpmlText = viewModel::exportOpmlXml
+                )
+            }
+            ReedFlowRoute.ConnectMiniflux -> {
+                ConnectMinifluxScreen(
+                    existingAccount = state.accounts.firstOrNull { it.provider == AccountProvider.MINIFLUX },
+                    preferences = state.preferences,
+                    isConnecting = state.isConnectingAccount,
+                    onCancel = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts) },
+                    onUpdatePreference = viewModel::updatePreference,
+                    onTestConnection = { url, mode, user, cred ->
+                        viewModel.connectMiniflux(url, mode, user, cred, testOnly = true)
+                    },
+                    onVerifyAndSync = { url, mode, user, cred ->
+                        viewModel.connectMiniflux(url, mode, user, cred, testOnly = false)
+                    }
+                )
+            }
+            ReedFlowRoute.SettingsAndSync -> {
+                SettingsAndSyncScreen(
+                    accounts = state.accounts,
+                    preferences = state.preferences,
+                    cacheSizeLabel = state.cacheSizeLabel,
+                    isSyncing = state.isSyncing,
+                    onBack = { viewModel.navigateTo(ReedFlowRoute.Subscriptions) },
+                    onRefreshNow = viewModel::refreshFeeds,
+                    onOpenAddAccounts = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts) },
+                    onOpenConnectMiniflux = { viewModel.navigateTo(ReedFlowRoute.ConnectMiniflux) },
+                    onRemoveAccount = viewModel::removeAccount,
+                    onUpdatePreference = viewModel::updatePreference,
+                    onClearCaches = viewModel::clearOfflineCaches,
+                    onOpenPrivacyAndLicenses = { viewModel.navigateTo(ReedFlowRoute.PrivacyAndLicenses) }
+                )
+            }
+            ReedFlowRoute.PrivacyAndLicenses -> {
+                PrivacyAndLicensesScreen(
+                    onBack = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) }
+                )
+            }
+        }
+
+        // Minimalist monochrome status pill banner
+        val msg = state.statusMessage
+        if (!msg.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 68.dp, start = 20.dp, end = 20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.buttonBg)
+                    .clickable { viewModel.clearStatusMessage() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.buttonFg
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Stitch Screen 1: Flat matte-gray Subscriptions Directory (zero inset card wrappers).
+ */
+@Composable
+private fun SubscriptionsDirectoryScreen(
+    state: ReedFlowUiState,
+    bitmapLoader: RemoteBitmapLoader,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAdd: () -> Unit,
+    onOpenScope: (TimelineScope) -> Unit,
+    onToggleFolder: (String) -> Unit,
+    onSelectBottomFilter: (FeedFilter) -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+
+    val syncCaption = remember(state.isSyncing, state.accounts) {
+        if (state.isSyncing) {
+            "Syncing…"
+        } else {
+            val cloud = state.accounts.firstOrNull { it.provider != AccountProvider.LOCAL }
+            if (cloud != null) "${cloud.provider.displayName} · Ready" else "Updated just now"
+        }
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = palette.directoryBg,
         topBar = {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
+                    .background(palette.directoryBg)
                     .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .height(44.dp)
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onRefresh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MonochromeRefreshGlyph(tint = palette.primaryInk, size = 17.dp)
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onOpenSettings),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("⚙", fontSize = 16.sp, color = palette.primaryInk)
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onOpenAdd),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("+", fontSize = 21.sp, fontWeight = FontWeight.Normal, color = palette.primaryInk)
+                }
+            }
+        },
+        bottomBar = {
+            MonochromeBottomFilterStrip(
+                activeFilter = state.bottomFilter,
+                backgroundColor = palette.directoryBg,
+                onSelectFilter = onSelectBottomFilter
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)
+        ) {
+            item(key = "header") {
+                Text(
+                    text = "ReedFlow",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontSize = 25.sp),
+                    color = palette.primaryInk
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = syncCaption,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.mutedInk
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+            }
+
+            // Flat Smart Views (No Card Box)
+            item(key = "smart-unread") {
+                FlatDirectoryRow(
+                    label = "Unread",
+                    count = numFmt.format(state.totalUnreadCount),
+                    isBold = true,
+                    onClick = { onOpenScope(TimelineScope.AllUnread) }
+                )
+            }
+            if (state.totalStarredCount > 0 || state.bottomFilter == FeedFilter.STARRED) {
+                item(key = "smart-starred") {
+                    FlatDirectoryRow(
+                        label = "Starred",
+                        count = numFmt.format(state.totalStarredCount),
+                        isBold = false,
+                        onClick = { onOpenScope(TimelineScope.Starred) }
+                    )
+                }
+            }
+            item(key = "smart-today") {
+                FlatDirectoryRow(
+                    label = "Today",
+                    count = numFmt.format(state.todayCount),
+                    isBold = false,
+                    onClick = { onOpenScope(TimelineScope.Today) }
+                )
+            }
+
+            item(key = "folders-label") {
+                Spacer(modifier = Modifier.height(18.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "ReedFlow",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+                        text = "Folders",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedInk
                     )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
+                    Text(
+                        text = "⌄",
+                        fontSize = 13.sp,
+                        color = palette.mutedInk
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+
+            state.folderGroups.forEach { group ->
+                val isCollapsed = group.title in state.collapsedFolders
+                item(key = "folder-${group.title}") {
+                    FlatFolderHeaderRow(
+                        group = group,
+                        isCollapsed = isCollapsed,
+                        formattedCount = numFmt.format(group.unreadCount),
+                        onToggleExpand = { onToggleFolder(group.title) },
+                        onOpenFolder = { onOpenScope(TimelineScope.Folder(group.title)) }
+                    )
+                }
+                if (!isCollapsed) {
+                    items(group.feeds, key = { "feed-${it.id}" }) { feed ->
+                        FlatFeedChildRow(
+                            feed = feed,
+                            formattedCount = numFmt.format(feed.unreadCount),
+                            bitmapLoader = bitmapLoader,
+                            onClick = { onOpenScope(TimelineScope.Feed(feed.id, feed.title)) }
+                        )
+                    }
+                }
+            }
+
+            item(key = "bottom-spacer") {
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FlatDirectoryRow(
+    label: String,
+    count: String,
+    isBold: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(5.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Normal,
+            color = palette.primaryInk
+        )
+        Text(
+            text = count,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.mutedInk
+        )
+    }
+}
+
+@Composable
+private fun FlatFolderHeaderRow(
+    group: FolderGroup,
+    isCollapsed: Boolean,
+    formattedCount: String,
+    onToggleExpand: () -> Unit,
+    onOpenFolder: () -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(5.dp))
+            .clickable(onClick = onOpenFolder)
+            .padding(vertical = 8.dp, horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onToggleExpand),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isCollapsed) "›" else "⌄",
+                    fontSize = 14.sp,
+                    color = palette.secondaryInk
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = group.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = palette.primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = formattedCount,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.mutedInk
+        )
+    }
+}
+
+@Composable
+private fun FlatFeedChildRow(
+    feed: FeedSubscription,
+    formattedCount: String,
+    bitmapLoader: RemoteBitmapLoader,
+    onClick: () -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(5.dp))
+            .clickable(onClick = onClick)
+            .padding(start = 26.dp, end = 2.dp, top = 7.dp, bottom = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f).padding(end = 10.dp)
+        ) {
+            FeedFaviconBadge(
+                title = feed.title,
+                iconUrl = feed.iconUrl,
+                loader = bitmapLoader,
+                size = 16.dp
+            )
+            Spacer(modifier = Modifier.width(9.dp))
+            Text(
+                text = feed.title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = formattedCount,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.mutedInk
+        )
+    }
+}
+
+/**
+ * Stitch Screens 2 & 7: Flat Date-Grouped Article Timeline with 120Hz Horizontal Swipe Gesture.
+ */
+@Composable
+private fun DateGroupedTimelineScreen(
+    scope: TimelineScope,
+    visibleArticles: List<ArticleItem>,
+    state: ReedFlowUiState,
+    bitmapLoader: RemoteBitmapLoader,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onOpenArticle: (ArticleItem) -> Unit,
+    onSwipeRight: (ArticleItem) -> Unit,
+    onSwipeLeft: (ArticleItem) -> Unit,
+    onSelectBottomFilter: (FeedFilter) -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val palette = LocalReedFlowPalette.current
+
+    val groupedByDate = remember(visibleArticles) {
+        val zone = ZoneId.systemDefault()
+        val headerFmt = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.US)
+        visibleArticles.groupBy { item ->
+            Instant.ofEpochMilli(item.publishedEpochMs)
+                .atZone(zone)
+                .toLocalDate()
+        }.entries.sortedByDescending { it.key }.map { (date, list) ->
+            date.format(headerFmt).uppercase(Locale.US) to list
+        }
+    }
+
+    Scaffold(
+        containerColor = palette.timelineBg,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.timelineBg)
+                    .statusBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "$unreadCount unread",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        Text("‹", fontSize = 22.sp, color = palette.primaryInk)
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onRefresh),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            MonochromeRefreshGlyph(tint = palette.primaryInk, size = 17.dp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onMarkAllRead),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            MonochromeCheckCircleGlyph(tint = palette.primaryInk, size = 18.dp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onToggleSearch),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            MonochromeSearchGlyph(tint = palette.primaryInk, size = 17.dp)
+                        }
+                    }
+                }
+
+                if (state.isSearchActive) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.inputBg)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        BasicTextField(
+                            value = state.searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = TextStyle(color = palette.primaryInk, fontSize = 14.sp),
+                            cursorBrush = SolidColor(palette.primaryInk),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (state.searchQuery.isEmpty()) {
+                                    Text("Search articles…", fontSize = 14.sp, color = palette.mutedInk)
+                                }
+                                inner()
+                            }
                         )
                     }
                 }
             }
         },
         bottomBar = {
-            FilterSwitcherBar(
-                activeFilter = activeFilter,
-                onSelectFilter = { activeFilter = it }
+            MonochromeBottomFilterStrip(
+                activeFilter = state.bottomFilter,
+                backgroundColor = palette.timelineBg,
+                onSelectFilter = onSelectBottomFilter
             )
         }
     ) { innerPadding ->
-        if (visibleArticles.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "All caught up",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(vertical = 4.dp)
-            ) {
-                items(visibleArticles, key = { it.id }) { item ->
-                    ArticleRow(
-                        article = item,
-                        onClick = {
-                            articles = articles.markRead(item.id)
-                            selectedArticleId = item.id
-                        },
-                        onToggleStar = {
-                            articles = articles.toggleStar(item.id)
-                        }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilterSwitcherBar(
-    activeFilter: FeedFilter,
-    onSelectFilter: (FeedFilter) -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp
-    ) {
-        Row(
+        LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(bottom = 20.dp)
         ) {
-            FeedFilter.entries.forEach { filter ->
-                val selected = filter == activeFilter
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onSelectFilter(filter) }
-                ) {
+            item(key = "timeline-title") {
+                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
                     Text(
-                        text = filter.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+                        text = scope.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = palette.primaryInk
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (state.isSyncing) "Syncing…" else "${visibleArticles.size} articles",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedInk
+                    )
+                }
+            }
+
+            if (visibleArticles.isEmpty()) {
+                item(key = "empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "All caught up",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.mutedInk
+                        )
+                    }
+                }
+            } else {
+                groupedByDate.forEachIndexed { groupIdx, (dateHeader, itemsInDate) ->
+                    item(key = "date-$dateHeader") {
+                        if (groupIdx > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                                thickness = 0.5.dp,
+                                color = palette.hairline
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                        Text(
+                            text = dateHeader,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedInk,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    items(itemsInDate, key = { "art-${it.id}" }) { article ->
+                        SwipeableTimelineRow(
+                            rightSwipeAction = state.preferences.swipeRightAction,
+                            leftSwipeAction = state.preferences.swipeLeftAction,
+                            isUnread = article.isUnread,
+                            isStarred = article.isStarred,
+                            rowBackground = palette.timelineBg,
+                            onTriggerAction = { action ->
+                                if (action == state.preferences.swipeRightAction) {
+                                    onSwipeRight(article)
+                                } else {
+                                    onSwipeLeft(article)
+                                }
+                            }
+                        ) {
+                            TimelineArticleRowContent(
+                                article = article,
+                                bitmapLoader = bitmapLoader,
+                                onClick = { onOpenArticle(article) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -198,134 +756,137 @@ private fun FilterSwitcherBar(
 }
 
 @Composable
-private fun ArticleRow(
+private fun TimelineArticleRowContent(
     article: ArticleItem,
-    onClick: () -> Unit,
-    onToggleStar: () -> Unit
+    bitmapLoader: RemoteBitmapLoader,
+    onClick: () -> Unit
 ) {
-    Column(
+    val palette = LocalReedFlowPalette.current
+    val timeLabel = remember(article.publishedEpochMs) {
+        val fmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        Instant.ofEpochMilli(article.publishedEpochMs)
+            .atZone(ZoneId.systemDefault())
+            .format(fmt)
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (article.isUnread) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
+        Column(modifier = Modifier.weight(1f)) {
+            // Top metadata row: 16dp Favicon + Feed Title + Star/Unread + Timestamp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FeedFaviconBadge(
+                    title = article.feedTitle,
+                    iconUrl = article.feedIconUrl,
+                    loader = bitmapLoader,
+                    size = 15.dp
+                )
+                Spacer(modifier = Modifier.width(7.dp))
+                if (article.isUnread) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.5.dp)
+                            .clip(CircleShape)
+                            .background(palette.primaryInk)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
+                Text(
+                    text = buildString {
+                        append(article.feedTitle)
+                        if (article.isStarred) append(" · ★")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.mutedInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.mutedInk
+                )
             }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Slender Medium 500 Title (Unread = primaryInk Medium, Read = secondaryInk Normal)
             Text(
-                text = article.feedTitle,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
+                text = article.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (article.isUnread) FontWeight.Medium else FontWeight.Normal
+                ),
+                color = if (article.isUnread) palette.primaryInk else palette.secondaryInk,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = if (article.isStarred) "★ ${article.publishedLabel}" else article.publishedLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (article.isStarred) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onToggleStar)
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-            )
+
+            if (article.summary.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = article.summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.mutedInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = article.title,
-            style = MaterialTheme.typography.titleMedium,
-            color = if (article.isUnread) {
-                MaterialTheme.colorScheme.onBackground
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = article.summary,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+
+        if (!article.thumbnailUrl.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(12.dp))
+            Box(modifier = Modifier.padding(top = 4.dp)) {
+                RemoteThumbnailBox(
+                    imageUrl = article.thumbnailUrl,
+                    loader = bitmapLoader,
+                    size = 56.dp,
+                    cornerRadius = 4.dp
+                )
+            }
+        }
     }
 }
 
-@Composable
-private fun ArticleReaderView(
-    article: ArticleItem,
-    onBack: () -> Unit,
-    onToggleRead: () -> Unit,
-    onToggleStar: () -> Unit
-) {
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onBack) {
-                    Text("Back")
-                }
-                Row {
-                    TextButton(onClick = onToggleRead) {
-                        Text(if (article.isUnread) "Mark Read" else "Keep Unread")
-                    }
-                    TextButton(onClick = onToggleStar) {
-                        Text(if (article.isStarred) "★ Starred" else "☆ Star")
-                    }
-                }
-            }
+private fun filterTimelineArticles(
+    all: List<ArticleItem>,
+    scope: TimelineScope,
+    filter: FeedFilter,
+    query: String
+): List<ArticleItem> {
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now()
+
+    val scoped = when (scope) {
+        TimelineScope.AllUnread -> all
+        TimelineScope.Starred -> all.filter { it.isStarred }
+        TimelineScope.Today -> all.filter {
+            Instant.ofEpochMilli(it.publishedEpochMs).atZone(zone).toLocalDate() == today
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 12.dp)
-                .navigationBarsPadding()
-        ) {
-            Text(
-                text = "${article.feedTitle} · ${article.readingMinutes} min read",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = article.title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Spacer(modifier = Modifier.height(18.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = article.body,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-        }
+        TimelineScope.AllItems -> all
+        is TimelineScope.Folder -> all.filter { it.folderTitle.equals(scope.folderName, ignoreCase = true) }
+        is TimelineScope.Feed -> all.filter { it.feedId == scope.feedId }
+    }
+
+    val filtered = when (filter) {
+        FeedFilter.STARRED -> scoped.filter { it.isStarred }
+        FeedFilter.UNREAD -> scoped.filter { it.isUnread }
+        FeedFilter.ALL -> scoped
+    }
+
+    val q = query.trim()
+    if (q.isEmpty()) return filtered
+    return filtered.filter {
+        it.title.contains(q, ignoreCase = true) ||
+            it.summary.contains(q, ignoreCase = true) ||
+            it.feedTitle.contains(q, ignoreCase = true)
     }
 }

@@ -1,0 +1,752 @@
+package app.huashan.reedflow.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import app.huashan.reedflow.engine.HtmlArticleParser
+import app.huashan.reedflow.model.AccountProvider
+import app.huashan.reedflow.model.ArticleItem
+import app.huashan.reedflow.model.FeedSubscription
+import app.huashan.reedflow.model.MinifluxAuthMode
+import app.huashan.reedflow.model.PendingSyncOperation
+import app.huashan.reedflow.model.SyncAccount
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class PendingSyncRecord(
+    val id: Long,
+    val accountId: Long,
+    val entryRemoteId: String,
+    val operation: PendingSyncOperation
+)
+
+class ReedFlowDatabase(context: Context) :
+    SQLiteOpenHelper(context, "reedflow_articles.sqlite", null, SCHEMA_VERSION) {
+
+    private val _revision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    init {
+        setWriteAheadLoggingEnabled(true)
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider TEXT NOT NULL,
+                title TEXT NOT NULL,
+                server_url TEXT NOT NULL DEFAULT '',
+                username TEXT NOT NULL DEFAULT '',
+                auth_mode TEXT NOT NULL DEFAULT 'API_TOKEN',
+                last_synced_ms INTEGER NOT NULL DEFAULT 0,
+                is_enabled INTEGER NOT NULL DEFAULT 1
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE feeds (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                folder_title TEXT NOT NULL DEFAULT 'Subscriptions',
+                title TEXT NOT NULL,
+                feed_url TEXT NOT NULL,
+                site_url TEXT NOT NULL DEFAULT '',
+                icon_url TEXT NOT NULL DEFAULT '',
+                UNIQUE(account_id, remote_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                article_url TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                content_html TEXT NOT NULL DEFAULT '',
+                full_content_html TEXT,
+                thumbnail_url TEXT,
+                published_ms INTEGER NOT NULL,
+                changed_at TEXT NOT NULL DEFAULT '',
+                reading_minutes INTEGER NOT NULL DEFAULT 1,
+                is_unread INTEGER NOT NULL DEFAULT 1,
+                is_starred INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(account_id, remote_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_entries_published ON entries(published_ms DESC)")
+        db.execSQL("CREATE INDEX idx_entries_unread ON entries(is_unread, published_ms DESC)")
+        db.execSQL("CREATE INDEX idx_entries_starred ON entries(is_starred, published_ms DESC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE pending_actions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                entry_remote_id TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                created_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+
+        seedInitialLocalShowcase(db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v1 initial release schema
+    }
+
+    private fun bumpRevision() {
+        _revision.value = _revision.value + 1L
+    }
+
+    fun getAccounts(): List<SyncAccount> {
+        val out = mutableListOf<SyncAccount>()
+        readableDatabase.rawQuery(
+            "SELECT id, provider, title, server_url, username, auth_mode, last_synced_ms, is_enabled FROM accounts ORDER BY id ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += SyncAccount(
+                    id = c.getLong(0),
+                    provider = AccountProvider.fromId(c.getString(1)),
+                    title = c.getString(2),
+                    serverUrl = c.getString(3),
+                    username = c.getString(4),
+                    authMode = runCatching { MinifluxAuthMode.valueOf(c.getString(5)) }
+                        .getOrDefault(MinifluxAuthMode.API_TOKEN),
+                    lastSyncedEpochMs = c.getLong(6),
+                    isEnabled = c.getInt(7) != 0
+                )
+            }
+        }
+        return out
+    }
+
+    fun ensureLocalAccount(): Long {
+        val existing = getAccounts().firstOrNull { it.provider == AccountProvider.LOCAL }
+        if (existing != null) return existing.id
+        return upsertAccount(
+            provider = AccountProvider.LOCAL,
+            title = "On-Device Local RSS",
+            serverUrl = "",
+            username = "",
+            authMode = MinifluxAuthMode.API_TOKEN
+        )
+    }
+
+    fun upsertAccount(
+        provider: AccountProvider,
+        title: String,
+        serverUrl: String,
+        username: String,
+        authMode: MinifluxAuthMode
+    ): Long {
+        val db = writableDatabase
+        val existingId = db.rawQuery(
+            "SELECT id FROM accounts WHERE provider = ? AND server_url = ? LIMIT 1",
+            arrayOf(provider.id, serverUrl)
+        ).use { if (it.moveToFirst()) it.getLong(0) else null }
+
+        val cv = ContentValues().apply {
+            put("provider", provider.id)
+            put("title", title)
+            put("server_url", serverUrl)
+            put("username", username)
+            put("auth_mode", authMode.name)
+            put("is_enabled", 1)
+        }
+        val id = if (existingId != null) {
+            db.update("accounts", cv, "id = ?", arrayOf(existingId.toString()))
+            existingId
+        } else {
+            db.insertOrThrow("accounts", null, cv)
+        }
+        bumpRevision()
+        return id
+    }
+
+    fun deleteAccount(accountId: Long) {
+        writableDatabase.delete("accounts", "id = ?", arrayOf(accountId.toString()))
+        bumpRevision()
+    }
+
+    fun updateAccountSyncTimestamp(accountId: Long, epochMs: Long = System.currentTimeMillis()) {
+        val cv = ContentValues().apply { put("last_synced_ms", epochMs) }
+        writableDatabase.update("accounts", cv, "id = ?", arrayOf(accountId.toString()))
+        bumpRevision()
+    }
+
+    fun upsertFeed(
+        accountId: Long,
+        remoteId: String,
+        folderTitle: String,
+        title: String,
+        feedUrl: String,
+        siteUrl: String,
+        iconUrl: String
+    ): Long {
+        val db = writableDatabase
+        val existingId = db.rawQuery(
+            "SELECT id, icon_url FROM feeds WHERE account_id = ? AND remote_id = ? LIMIT 1",
+            arrayOf(accountId.toString(), remoteId)
+        ).use { c ->
+            if (c.moveToFirst()) Pair(c.getLong(0), c.getString(1)) else null
+        }
+
+        val cv = ContentValues().apply {
+            put("account_id", accountId)
+            put("remote_id", remoteId)
+            put("folder_title", folderTitle.ifBlank { "Subscriptions" })
+            put("title", title.ifBlank { feedUrl })
+            put("feed_url", feedUrl)
+            put("site_url", siteUrl)
+            put("icon_url", iconUrl.ifBlank { existingId?.second.orEmpty() })
+        }
+        val id = if (existingId != null) {
+            db.update("feeds", cv, "id = ?", arrayOf(existingId.first.toString()))
+            existingId.first
+        } else {
+            db.insertOrThrow("feeds", null, cv)
+        }
+        bumpRevision()
+        return id
+    }
+
+    fun getFeedsWithUnreadCounts(): List<FeedSubscription> {
+        val out = mutableListOf<FeedSubscription>()
+        readableDatabase.rawQuery(
+            """
+            SELECT f.id, f.account_id, f.remote_id, f.folder_title, f.title, f.feed_url, f.site_url, f.icon_url,
+                   COALESCE(SUM(CASE WHEN e.is_unread = 1 THEN 1 ELSE 0 END), 0) AS unread_cnt
+            FROM feeds f
+            LEFT JOIN entries e ON e.feed_id = f.id
+            GROUP BY f.id
+            ORDER BY f.folder_title COLLATE NOCASE ASC, f.title COLLATE NOCASE ASC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += FeedSubscription(
+                    id = c.getLong(0),
+                    accountId = c.getLong(1),
+                    remoteId = c.getString(2),
+                    folderTitle = c.getString(3),
+                    title = c.getString(4),
+                    feedUrl = c.getString(5),
+                    siteUrl = c.getString(6),
+                    iconUrl = c.getString(7),
+                    unreadCount = c.getInt(8)
+                )
+            }
+        }
+        return out
+    }
+
+    data class IncomingEntryRecord(
+        val remoteId: String,
+        val feedId: Long,
+        val title: String,
+        val author: String,
+        val articleUrl: String,
+        val summary: String,
+        val contentHtml: String,
+        val thumbnailUrl: String?,
+        val publishedEpochMs: Long,
+        val changedAt: String,
+        val isUnread: Boolean,
+        val isStarred: Boolean,
+        val authoritativeStatusFromServer: Boolean
+    )
+
+    fun upsertEntriesBatch(
+        accountId: Long,
+        incoming: List<IncomingEntryRecord>,
+        syncChangedContent: Boolean
+    ) {
+        if (incoming.isEmpty()) return
+        val db = writableDatabase
+        val pendingRemoteIds = db.rawQuery(
+            "SELECT DISTINCT entry_remote_id FROM pending_actions WHERE account_id = ?",
+            arrayOf(accountId.toString())
+        ).use { c ->
+            buildSet {
+                while (c.moveToNext()) add(c.getString(0))
+            }
+        }
+
+        db.beginTransaction()
+        try {
+            for (item in incoming) {
+                val existing = db.rawQuery(
+                    "SELECT id, changed_at, content_html, is_unread, is_starred FROM entries WHERE account_id = ? AND remote_id = ? LIMIT 1",
+                    arrayOf(accountId.toString(), item.remoteId)
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        ExistingRow(
+                            id = c.getLong(0),
+                            changedAt = c.getString(1),
+                            contentHtml = c.getString(2),
+                            isUnread = c.getInt(3) != 0,
+                            isStarred = c.getInt(4) != 0
+                        )
+                    } else null
+                }
+
+                if (existing == null) {
+                    val cv = ContentValues().apply {
+                        put("account_id", accountId)
+                        put("remote_id", item.remoteId)
+                        put("feed_id", item.feedId)
+                        put("title", item.title)
+                        put("author", item.author)
+                        put("article_url", item.articleUrl)
+                        put("summary", item.summary)
+                        put("content_html", item.contentHtml)
+                        put("thumbnail_url", item.thumbnailUrl)
+                        put("published_ms", item.publishedEpochMs)
+                        put("changed_at", item.changedAt)
+                        put("reading_minutes", HtmlArticleParser.estimateReadingMinutes(item.contentHtml))
+                        put("is_unread", if (item.isUnread) 1 else 0)
+                        put("is_starred", if (item.isStarred) 1 else 0)
+                    }
+                    db.insertWithOnConflict("entries", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                } else {
+                    val cv = ContentValues()
+                    if (item.authoritativeStatusFromServer && item.remoteId !in pendingRemoteIds) {
+                        cv.put("is_unread", if (item.isUnread) 1 else 0)
+                        cv.put("is_starred", if (item.isStarred) 1 else 0)
+                    }
+                    if (shouldRefreshEntryContent(
+                            existingChangedAt = existing.changedAt,
+                            existingHtml = existing.contentHtml,
+                            incomingChangedAt = item.changedAt,
+                            incomingHtml = item.contentHtml,
+                            syncChangedContent = syncChangedContent
+                        )
+                    ) {
+                        cv.put("title", item.title)
+                        cv.put("summary", item.summary)
+                        cv.put("content_html", item.contentHtml)
+                        cv.put("changed_at", item.changedAt)
+                        cv.put("reading_minutes", HtmlArticleParser.estimateReadingMinutes(item.contentHtml))
+                        if (!item.thumbnailUrl.isNullOrBlank()) {
+                            cv.put("thumbnail_url", item.thumbnailUrl)
+                        }
+                    }
+                    if (cv.size() > 0) {
+                        db.update("entries", cv, "id = ?", arrayOf(existing.id.toString()))
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpRevision()
+    }
+
+    /**
+     * Authoritative unread reconciliation for Miniflux / Feedbin / Inoreader so local unread counts
+     * never drift upward when articles were read on Mac/iPhone Reeder.
+     */
+    fun reconcileAuthoritativeUnreadIds(accountId: Long, serverUnreadRemoteIds: Set<String>) {
+        val db = writableDatabase
+        val pendingRemoteIds = db.rawQuery(
+            "SELECT DISTINCT entry_remote_id FROM pending_actions WHERE account_id = ?",
+            arrayOf(accountId.toString())
+        ).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
+
+        val localUnreadRows = mutableListOf<Pair<Long, String>>()
+        db.rawQuery(
+            "SELECT id, remote_id FROM entries WHERE account_id = ? AND is_unread = 1",
+            arrayOf(accountId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                localUnreadRows += Pair(c.getLong(0), c.getString(1))
+            }
+        }
+
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply { put("is_unread", 0) }
+            for ((localId, remoteId) in localUnreadRows) {
+                if (remoteId !in serverUnreadRemoteIds && remoteId !in pendingRemoteIds) {
+                    db.update("entries", cv, "id = ?", arrayOf(localId.toString()))
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpRevision()
+    }
+
+    fun getArticles(limit: Int = 500): List<ArticleItem> {
+        val out = mutableListOf<ArticleItem>()
+        readableDatabase.rawQuery(
+            """
+            SELECT e.id, e.account_id, e.remote_id, e.feed_id, f.title, f.icon_url, f.folder_title,
+                   e.title, e.author, e.article_url, e.summary, e.content_html, e.full_content_html,
+                   e.thumbnail_url, e.published_ms, e.changed_at, e.reading_minutes, e.is_unread, e.is_starred
+            FROM entries e
+            JOIN feeds f ON f.id = e.feed_id
+            ORDER BY e.published_ms DESC, e.id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += ArticleItem(
+                    id = c.getLong(0),
+                    accountId = c.getLong(1),
+                    remoteId = c.getString(2),
+                    feedId = c.getLong(3),
+                    feedTitle = c.getString(4),
+                    feedIconUrl = c.getString(5),
+                    folderTitle = c.getString(6),
+                    title = c.getString(7),
+                    author = c.getString(8),
+                    articleUrl = c.getString(9),
+                    summary = c.getString(10),
+                    contentHtml = c.getString(11),
+                    fullContentHtml = c.getString(12),
+                    thumbnailUrl = c.getString(13),
+                    publishedEpochMs = c.getLong(14),
+                    changedAt = c.getString(15),
+                    readingMinutes = c.getInt(16),
+                    isUnread = c.getInt(17) != 0,
+                    isStarred = c.getInt(18) != 0
+                )
+            }
+        }
+        return out
+    }
+
+    fun setArticleUnread(article: ArticleItem, unread: Boolean, enqueueRemoteSync: Boolean = true) {
+        val cv = ContentValues().apply { put("is_unread", if (unread) 1 else 0) }
+        writableDatabase.update("entries", cv, "id = ?", arrayOf(article.id.toString()))
+        if (enqueueRemoteSync) {
+            enqueueIfCloudAccount(
+                article.accountId,
+                article.remoteId,
+                if (unread) PendingSyncOperation.MARK_UNREAD else PendingSyncOperation.MARK_READ
+            )
+        }
+        bumpRevision()
+    }
+
+    fun markArticlesReadBatch(articles: List<ArticleItem>) {
+        if (articles.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply { put("is_unread", 0) }
+            for (art in articles) {
+                if (art.isUnread) {
+                    db.update("entries", cv, "id = ?", arrayOf(art.id.toString()))
+                    enqueueIfCloudAccountInTx(db, art.accountId, art.remoteId, PendingSyncOperation.MARK_READ)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpRevision()
+    }
+
+    fun setArticleStarred(article: ArticleItem, starred: Boolean, enqueueRemoteSync: Boolean = true) {
+        val cv = ContentValues().apply { put("is_starred", if (starred) 1 else 0) }
+        writableDatabase.update("entries", cv, "id = ?", arrayOf(article.id.toString()))
+        if (enqueueRemoteSync) {
+            enqueueIfCloudAccount(
+                article.accountId,
+                article.remoteId,
+                if (starred) PendingSyncOperation.STAR else PendingSyncOperation.UNSTAR
+            )
+        }
+        bumpRevision()
+    }
+
+    fun saveExtractedFullText(articleId: Long, fullHtml: String?) {
+        val cv = ContentValues().apply {
+            if (fullHtml == null) putNull("full_content_html") else put("full_content_html", fullHtml)
+            if (!fullHtml.isNullOrBlank()) {
+                put("reading_minutes", HtmlArticleParser.estimateReadingMinutes(fullHtml))
+            }
+        }
+        writableDatabase.update("entries", cv, "id = ?", arrayOf(articleId.toString()))
+        bumpRevision()
+    }
+
+    fun getPendingActions(accountId: Long): List<PendingSyncRecord> {
+        val out = mutableListOf<PendingSyncRecord>()
+        readableDatabase.rawQuery(
+            "SELECT id, account_id, entry_remote_id, operation FROM pending_actions WHERE account_id = ? ORDER BY id ASC",
+            arrayOf(accountId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val code = c.getString(3)
+                val op = PendingSyncOperation.entries.firstOrNull { it.code == code } ?: continue
+                out += PendingSyncRecord(
+                    id = c.getLong(0),
+                    accountId = c.getLong(1),
+                    entryRemoteId = c.getString(2),
+                    operation = op
+                )
+            }
+        }
+        return out
+    }
+
+    fun deletePendingActions(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (id in ids) {
+                db.delete("pending_actions", "id = ?", arrayOf(id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun clearExtractedCache() {
+        val cv = ContentValues().apply { putNull("full_content_html") }
+        writableDatabase.update("entries", cv, null, null)
+        bumpRevision()
+    }
+
+    private fun enqueueIfCloudAccount(accountId: Long, remoteId: String, op: PendingSyncOperation) {
+        enqueueIfCloudAccountInTx(writableDatabase, accountId, remoteId, op)
+    }
+
+    private fun enqueueIfCloudAccountInTx(
+        db: SQLiteDatabase,
+        accountId: Long,
+        remoteId: String,
+        op: PendingSyncOperation
+    ) {
+        val provider = db.rawQuery(
+            "SELECT provider FROM accounts WHERE id = ? LIMIT 1",
+            arrayOf(accountId.toString())
+        ).use { if (it.moveToFirst()) AccountProvider.fromId(it.getString(0)) else AccountProvider.LOCAL }
+        if (provider == AccountProvider.LOCAL) return
+
+        val cv = ContentValues().apply {
+            put("account_id", accountId)
+            put("entry_remote_id", remoteId)
+            put("operation", op.code)
+            put("created_ms", System.currentTimeMillis())
+        }
+        db.insert("pending_actions", null, cv)
+    }
+
+    private data class ExistingRow(
+        val id: Long,
+        val changedAt: String,
+        val contentHtml: String,
+        val isUnread: Boolean,
+        val isStarred: Boolean
+    )
+
+    private fun seedInitialLocalShowcase(db: SQLiteDatabase) {
+        val accountId = db.insert(
+            "accounts",
+            null,
+            ContentValues().apply {
+                put("provider", AccountProvider.LOCAL.id)
+                put("title", "On-Device Local RSS")
+                put("server_url", "")
+                put("username", "")
+                put("auth_mode", MinifluxAuthMode.API_TOKEN.name)
+                put("last_synced_ms", System.currentTimeMillis())
+                put("is_enabled", 1)
+            }
+        )
+
+        fun insertFeed(folder: String, title: String, feedUrl: String, siteUrl: String): Long =
+            db.insert(
+                "feeds",
+                null,
+                ContentValues().apply {
+                    put("account_id", accountId)
+                    put("remote_id", feedUrl)
+                    put("folder_title", folder)
+                    put("title", title)
+                    put("feed_url", feedUrl)
+                    put("site_url", siteUrl)
+                    put("icon_url", "")
+                }
+            )
+
+        val sspaiId = insertFeed("中文资讯", "少数派", "https://sspai.com/feed", "https://sspai.com")
+        val appinnId = insertFeed("中文资讯", "小众软件", "https://feeds.appinn.com/appinns/", "https://www.appinn.com")
+        val ruanyfId = insertFeed("中文资讯", "阮一峰的网络日志", "https://www.ruanyifeng.com/blog/atom.xml", "https://www.ruanyifeng.com/blog/")
+        val dfId = insertFeed("AI · 前沿", "Daring Fireball", "https://daringfireball.net/feeds/json", "https://daringfireball.net")
+        val dwarkeshId = insertFeed("AI · 前沿", "dwarkesh.com", "https://www.dwarkeshpatel.com/feed", "https://www.dwarkeshpatel.com")
+
+        val now = System.currentTimeMillis()
+        val hour = 3_600_000L
+
+        fun insertEntry(
+            feedId: Long,
+            remoteId: String,
+            title: String,
+            author: String,
+            url: String,
+            summary: String,
+            html: String,
+            publishedMs: Long,
+            unread: Boolean = true,
+            starred: Boolean = false
+        ) {
+            db.insert(
+                "entries",
+                null,
+                ContentValues().apply {
+                    put("account_id", accountId)
+                    put("remote_id", remoteId)
+                    put("feed_id", feedId)
+                    put("title", title)
+                    put("author", author)
+                    put("article_url", url)
+                    put("summary", summary)
+                    put("content_html", html)
+                    put("published_ms", publishedMs)
+                    put("changed_at", publishedMs.toString())
+                    put("reading_minutes", HtmlArticleParser.estimateReadingMinutes(html))
+                    put("is_unread", if (unread) 1 else 0)
+                    put("is_starred", if (starred) 1 else 0)
+                }
+            )
+        }
+
+        insertEntry(
+            feedId = sspaiId,
+            remoteId = "seed-sspai-1",
+            title = "在 Android 上重塑安静的阅读流：无彩色极简排版与霞鹜文楷的克制之美",
+            author = "少数派编辑部",
+            url = "https://sspai.com",
+            summary = "去掉信息流里的卡片边框与高饱和度按钮后，文字本身的节奏与留白重新成为阅读体验的核心。",
+            html = """
+                <p>好的阅读器应当像一张安静的纸，隐退在作者的文字背后。当界面去掉层层套娃的卡片边框与刺眼的高饱和品牌按钮，只保留三阶哑光中性灰底色时，你的注意力才真正回到了内容本身。</p>
+                <blockquote>阅读不是清理待办红点的任务，而是一段完全由你自己掌控节奏的思考时间。</blockquote>
+                <h2>为什么正文默认选择霞鹜文楷？</h2>
+                <p>在手机高分屏上长时间阅读中文长文，传统默认黑体在粗字重下容易显得笔画粘连、机械生硬；而霞鹜文楷屏幕阅读版（LXGW WenKai Screen）兼具手写楷书的温润呼吸感与现代屏幕的清晰字怀。</p>
+                <p>如果你连接了自建的 Miniflux Docker 服务，ReedFlow 会直接通过原生 REST API v1（/v1/entries）同步订阅与阅读状态，并基于 changed_at 自动更新后台 crawler 补抓后的完整正文。</p>
+            """.trimIndent(),
+            publishedMs = now - 25 * 60_000L,
+            unread = true,
+            starred = true
+        )
+
+        insertEntry(
+            feedId = dfId,
+            remoteId = "seed-df-1",
+            title = "Quiet Software and Tactile Reading Flows in an Algorithmic Era",
+            author = "John Gruber",
+            url = "https://daringfireball.net",
+            summary = "Why local-first speed, restrained monochrome surfaces, and predictable single-hand gestures outlast noisy feeds.",
+            html = """
+                <p>There is a distinct, almost physical relief when you open an application that asks nothing of you. No engagement metrics, no algorithmic nudges, and no infinite scroll engineered to fracture your afternoon.</p>
+                <blockquote>Great feed readers disappear behind the writing, leaving only the author's voice and your attention.</blockquote>
+                <p>Tactile, single-hand gestures restore a sense of ownership over daily reading. Tap the BR button in the top bar to test Bionic Reading word-stem highlighting on English passages, or swipe horizontally on timeline rows to mark items read and starred.</p>
+            """.trimIndent(),
+            publishedMs = now - 2 * hour,
+            unread = true,
+            starred = true
+        )
+
+        insertEntry(
+            feedId = appinnId,
+            remoteId = "seed-appinn-1",
+            title = "自托管 RSS 实践：用 Docker 部署轻量级 Miniflux 并开启服务端全文抓取",
+            author = "青小蛙",
+            url = "https://www.appinn.com",
+            summary = "仅需几十 MB 内存即可运行 Go 单二进制与 PostgreSQL，配合原生 API 彻底告别多端未读数漂移。",
+            html = """
+                <p>对于重度 RSS 用户来说，使用 Docker 自建 Miniflux 是目前最省心且资源占用极低的方案。单容器加上 PostgreSQL 内存占用仅约 60 MB，同时拥有清晰的原生 REST API v1。</p>
+                <p>在 ReedFlow 的「Add & Accounts → Connect Miniflux」页面填入你的服务地址与 API Token（密钥通过 Android Keystore 硬件级加密保存），即可一键同步全部分类与未读文章。</p>
+            """.trimIndent(),
+            publishedMs = now - 5 * hour,
+            unread = true,
+            starred = false
+        )
+
+        insertEntry(
+            feedId = dwarkeshId,
+            remoteId = "seed-dwarkesh-1",
+            title = "Scaling Laws, Reasoning Horizons, and the Next Decade of Compute",
+            author = "Dwarkesh Patel",
+            url = "https://www.dwarkeshpatel.com",
+            summary = "Why inference-time compute budgets are shifting the bottleneck from pre-training cluster scale to algorithmic verification.",
+            html = """
+                <p>Over the past two years, the shape of frontier model progress has shifted from pure pre-training parameter scaling toward test-time search and verifiable reasoning loops.</p>
+                <p>Open syndication protocols like RSS, Atom, and JSON Feed remain the cleanest way to follow long-form technical essays directly from researchers without intermediary platform noise.</p>
+            """.trimIndent(),
+            publishedMs = now - 26 * hour,
+            unread = true,
+            starred = false
+        )
+
+        insertEntry(
+            feedId = ruanyfId,
+            remoteId = "seed-ruanyf-1",
+            title = "科技爱好者周刊：独立写作与开放协议的回归",
+            author = "阮一峰",
+            url = "https://www.ruanyifeng.com/blog/",
+            summary = "记录每周值得分享的科技内容，探讨个人博客、OPML 自由迁移与纯文本工作流的长期价值。",
+            html = """
+                <p>开放协议最大的价值在于可迁移性。无论你使用本地离线订阅还是云端聚合服务，一份标准的 OPML 文件都能让你随时带走所有精心挑选的信息源。</p>
+            """.trimIndent(),
+            publishedMs = now - 30 * hour,
+            unread = false,
+            starred = false
+        )
+    }
+
+    companion object {
+        private const val SCHEMA_VERSION = 1
+
+        /**
+         * Pure helper for testing Miniflux / server-crawler full-text enrichment refresh behavior.
+         * Solves Reeder Classic's stale-summary caching bug when Miniflux updates an entry in-place.
+         */
+        fun shouldRefreshEntryContent(
+            existingChangedAt: String,
+            existingHtml: String,
+            incomingChangedAt: String,
+            incomingHtml: String,
+            syncChangedContent: Boolean
+        ): Boolean {
+            if (!syncChangedContent) return false
+            if (incomingHtml.isBlank()) return false
+            val changedTimestampDiffers = incomingChangedAt.isNotBlank() &&
+                incomingChangedAt != existingChangedAt
+            val significantlyRicherHtml = incomingHtml.length > existingHtml.length + 64
+            return changedTimestampDiffers || significantlyRicherHtml
+        }
+    }
+}

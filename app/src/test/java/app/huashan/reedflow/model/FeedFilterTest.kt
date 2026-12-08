@@ -1,5 +1,14 @@
 package app.huashan.reedflow.model
 
+import androidx.compose.ui.text.font.FontWeight
+import app.huashan.reedflow.data.ReedFlowDatabase
+import app.huashan.reedflow.engine.ArticleBlock
+import app.huashan.reedflow.engine.BionicReadingFormatter
+import app.huashan.reedflow.engine.FeedAndOpmlParser
+import app.huashan.reedflow.engine.HtmlArticleParser
+import app.huashan.reedflow.sync.MinifluxSyncClient
+import okhttp3.OkHttpClient
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,31 +17,191 @@ import org.junit.Test
 class FeedFilterTest {
 
     @Test
-    fun `filterBy returns expected articles for unread starred and all`() {
-        val sample = SampleFeeds.initialArticles
+    fun `miniflux changed_at and enriched full-text overwrite stale short summary`() {
+        val shortSummaryHtml = "<p>官方源仅提供的 40 字简短摘要。</p>"
+        val enrichedFullHtml = "<p>" + "Miniflux crawler 后台补抓后的完整长正文内容。".repeat(20) + "</p>"
 
-        val unread = sample.filterBy(FeedFilter.UNREAD)
-        assertEquals(2, unread.size)
-        assertTrue(unread.all { it.isUnread })
+        // Same changed_at & same short HTML -> no redundant DB write
+        assertFalse(
+            ReedFlowDatabase.shouldRefreshEntryContent(
+                existingChangedAt = "2026-10-03T08:00:00Z",
+                existingHtml = shortSummaryHtml,
+                incomingChangedAt = "2026-10-03T08:00:00Z",
+                incomingHtml = shortSummaryHtml,
+                syncChangedContent = true
+            )
+        )
 
-        val starred = sample.filterBy(FeedFilter.STARRED)
-        assertEquals(2, starred.size)
-        assertTrue(starred.all { it.isStarred })
+        // Updated changed_at -> refresh
+        assertTrue(
+            ReedFlowDatabase.shouldRefreshEntryContent(
+                existingChangedAt = "2026-10-03T08:00:00Z",
+                existingHtml = shortSummaryHtml,
+                incomingChangedAt = "2026-10-03T08:05:12Z",
+                incomingHtml = enrichedFullHtml,
+                syncChangedContent = true
+            )
+        )
 
-        val all = sample.filterBy(FeedFilter.ALL)
-        assertEquals(3, all.size)
+        // Even if changed_at string matches, significantly richer HTML refreshes stale cache
+        assertTrue(
+            ReedFlowDatabase.shouldRefreshEntryContent(
+                existingChangedAt = "2026-10-03T08:00:00Z",
+                existingHtml = shortSummaryHtml,
+                incomingChangedAt = "2026-10-03T08:00:00Z",
+                incomingHtml = enrichedFullHtml,
+                syncChangedContent = true
+            )
+        )
     }
 
     @Test
-    fun `markRead and toggleStar update target article immutably`() {
-        val updated = SampleFeeds.initialArticles
-            .markRead("art-1")
-            .toggleStar("art-2")
+    fun `miniflux v1 entry json parser extracts status bookmarkchanged_at and thumbnail`() {
+        val raw = JSONObject(
+            """
+            {
+              "id": 9042,
+              "feed_id": 18,
+              "status": "unread",
+              "starred": true,
+              "title": "少数派 &amp; 独立阅读流",
+              "author": "海琴",
+              "url": "https://sspai.com/post/9042",
+              "published_at": "2026-10-03T09:15:00Z",
+              "changed_at": "2026-10-03T09:20:00Z",
+              "content": "<p>正文第一段</p><img src=\"/images/cover.jpg\" />"
+            }
+            """.trimIndent()
+        )
+        val entry = MinifluxSyncClient.parseEntryJson(raw)
+        assertEquals("9042", entry.remoteId)
+        assertEquals("18", entry.feedRemoteId)
+        assertEquals("少数派 & 独立阅读流", entry.title)
+        assertTrue(entry.isUnread)
+        assertTrue(entry.isStarred)
+        assertEquals("2026-10-03T09:20:00Z", entry.changedAt)
+        assertEquals("https://sspai.com/images/cover.jpg", entry.thumbnailUrl)
 
-        val first = updated.first { it.id == "art-1" }
-        val second = updated.first { it.id == "art-2" }
+        val client = MinifluxSyncClient(OkHttpClient())
+        assertEquals("https://rss.example.com", client.normalizeBaseUrl("rss.example.com/v1/"))
+    }
 
-        assertFalse(first.isUnread)
-        assertTrue(second.isStarred)
+    @Test
+    fun `parseFeed supports RSS 2_0 Atom and JSON Feed 1_1`() {
+        val rssXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0">
+              <channel>
+                <title>小众软件</title>
+                <link>https://www.appinn.com</link>
+                <item>
+                  <guid>post-1</guid>
+                  <title>Tailscale 开源 Tailcat</title>
+                  <link>https://www.appinn.com/tailcat/</link>
+                  <description><![CDATA[<p>即用即走的内网穿透工具。</p>]]></description>
+                  <pubDate>Sat, 03 Oct 2026 10:50:00 +0800</pubDate>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val parsedRss = FeedAndOpmlParser.parseFeed(rssXml, "https://feeds.appinn.com/appinns/")
+        assertEquals("RSS 2.0", parsedRss.formatLabel)
+        assertEquals("小众软件", parsedRss.title)
+        assertEquals(1, parsedRss.entries.size)
+        assertEquals("Tailscale 开源 Tailcat", parsedRss.entries[0].title)
+
+        val jsonFeed = """
+            {
+              "version": "https://jsonfeed.org/version/1.1",
+              "title": "Daring Fireball",
+              "home_page_url": "https://daringfireball.net/",
+              "items": [
+                {
+                  "id": "df-101",
+                  "url": "https://daringfireball.net/2026/10/quiet_software",
+                  "title": "Quiet Software",
+                  "content_html": "<p>Calm reading interfaces.</p>",
+                  "date_published": "2026-10-03T12:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedJson = FeedAndOpmlParser.parseFeed(jsonFeed, "https://daringfireball.net/feeds/json")
+        assertEquals("JSON Feed", parsedJson.formatLabel)
+        assertEquals("df-101", parsedJson.entries.single().remoteId)
+    }
+
+    @Test
+    fun `opml round-trip preserves folder grouping and feed urls`() {
+        val sampleFeeds = listOf(
+            FeedSubscription(
+                id = 1L,
+                accountId = 1L,
+                remoteId = "https://sspai.com/feed",
+                folderTitle = "中文资讯",
+                title = "少数派",
+                feedUrl = "https://sspai.com/feed",
+                siteUrl = "https://sspai.com",
+                iconUrl = ""
+            ),
+            FeedSubscription(
+                id = 2L,
+                accountId = 1L,
+                remoteId = "https://daringfireball.net/feeds/main",
+                folderTitle = "AI · 前沿",
+                title = "Daring Fireball",
+                feedUrl = "https://daringfireball.net/feeds/main",
+                siteUrl = "https://daringfireball.net",
+                iconUrl = ""
+            )
+        )
+
+        val xml = FeedAndOpmlParser.exportOpml(sampleFeeds)
+        val reimported = FeedAndOpmlParser.parseOpml(xml)
+
+        assertEquals(2, reimported.size)
+        assertEquals("中文资讯", reimported[0].folderTitle)
+        assertEquals("少数派", reimported[0].title)
+        assertEquals("AI · 前沿", reimported[1].folderTitle)
+    }
+
+    @Test
+    fun `bionic reading bolds english prefixes while leaving chinese characters untouched`() {
+        val text = "好的阅读器 When paired with Bionic"
+        val annotated = BionicReadingFormatter.format(text, enabled = true)
+
+        assertEquals(text, annotated.text)
+        // 4 English words -> 4 SemiBold spans, 0 spans over Chinese prefix "好的阅读器 "
+        assertEquals(4, annotated.spanStyles.size)
+        assertTrue(annotated.spanStyles.all { it.item.fontWeight == FontWeight.SemiBold })
+        assertTrue(annotated.spanStyles.none { it.start < 5 })
+    }
+
+    @Test
+    fun `html readability strips scripts and parses editorial blocks`() {
+        val rawPage = """
+            <html>
+              <body>
+                <nav>Top Navigation Noise</nav>
+                <script>window.track = true;</script>
+                <article>
+                  <h2>玫瑰痤疮有哪些症状？</h2>
+                  <p>过去几年里，我的皮肤好像越来越敏感，尤其是脸颊区域容易阵发性发红发烫，进入温差明显的室内外环境时更加明显。</p>
+                  <blockquote>Great feed readers disappear behind the writing, leaving only the author's voice and your attention.</blockquote>
+                </article>
+                <footer>Copyright Footer</footer>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val readable = HtmlArticleParser.extractReadableHtml(rawPage, "https://sspai.com/post/1")
+        assertFalse(readable.contains("Top Navigation Noise"))
+        assertFalse(readable.contains("window.track"))
+
+        val blocks = HtmlArticleParser.parseBlocks(readable, "https://sspai.com/post/1")
+        assertTrue(blocks.any { it is ArticleBlock.Heading })
+        assertTrue(blocks.any { it is ArticleBlock.Paragraph })
+        assertTrue(blocks.any { it is ArticleBlock.PullQuote })
     }
 }

@@ -60,8 +60,8 @@ export ANDROID_HOME="/opt/homebrew/share/android-commandlinetools"
 
 ## Google Play 上架路线图
 
-- [x] **M0 · 工程与合规基线**：确定 `app.huashan.reedflow` 包名、Kotlin + Jetpack Compose 工程骨架、Edge-to-Edge、R8 混淆、Upload Keystore 隔离方案与阅读流原型界面。
-- [ ] **M1 · 本地 RSS/Atom 引擎**：Room 数据库 + WorkManager 定时拉取 + RSS 2.0 / Atom / JSON Feed 解析 + OPML 导入导出。
-- [ ] **M2 · 沉浸阅读器与手势**：列表阻尼滑动归档/标星、正文净化抽取（Readability）、图片缓存灯箱与自定义字体/字号/边距。
-- [ ] **M3 · 自托管与云同步**：FreshRSS / Fever API / Feedbin 账号同步（凭据经 Android Keystore 加密）。
-- [ ] **M4 · Google Play 提审准备**：隐私政策页面、Data Safety 表单声明、无崩溃 Automated Pre-launch 测试、Play Store 多尺寸截图与内测轨道（Closed Testing）发布。
+- [x] **M0 · 工程与合规基线**：确定 `app.huashan.reedflow` 包名、Kotlin + Jetpack Compose 工程骨架、Edge-to-Edge、R8 混淆与本地 `.private/` Upload Keystore 隔离方案。
+- [x] **M1 · 本地离线引擎与开源字体体系**：WAL 本地 SQLite 数据库、WorkManager 定时拉取、RSS 2.0 / Atom / JSON Feed 解析、网页 Feed 智能嗅探、OPML 2.0 导入导出、正文内置霞鹜文楷（`SIL OFL 1.1`）与新晰黑/思源宋体按需下载缓存。
+- [x] **M2 · 沉浸阅读器与 120Hz 手势**：无框三阶哑光灰（Light / Matte Dark / Pure OLED）、日期分组时间线、阻尼左右滑动手势（已读/星标）、正文顶栏四键（`○` 未读、`☆` 星标、`BR` 英文仿生阅读加粗、`☰` 全文净化抽取）。
+- [x] **M3 · Miniflux 原生一等公民与多云端同步**：Miniflux 原生 REST API v1（`X-Auth-Token` / Basic Auth、`changed_at` 补抓全文刷新、服务端 `fetch-content`、权威未读对账）、Feedbin 与 Inoreader 账号同步（凭据经 Android Keystore AES-256-GCM 硬件加密）。
+- [ ] **M4 · Google Play Console 提审发布**：上传 `.private/releases/reedflow-release.aab`（12 MB，安装包约 9.4 MB）、填写 Play Data Safety 零追踪声明、上传 8 屏多尺寸商店截图与 Closed Testing / Production 发布。

@@ -1,0 +1,566 @@
+package app.huashan.reedflow.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.ui.text.font.FontFamily
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.huashan.reedflow.data.CredentialVault
+import app.huashan.reedflow.data.PreferencesStore
+import app.huashan.reedflow.data.ReedFlowDatabase
+import app.huashan.reedflow.engine.FeedAndOpmlParser
+import app.huashan.reedflow.model.AccountProvider
+import app.huashan.reedflow.model.ArticleItem
+import app.huashan.reedflow.model.DiscoveredFeedCandidate
+import app.huashan.reedflow.model.FeedFilter
+import app.huashan.reedflow.model.FeedSubscription
+import app.huashan.reedflow.model.FolderGroup
+import app.huashan.reedflow.model.MinifluxAuthMode
+import app.huashan.reedflow.model.ReaderPreferences
+import app.huashan.reedflow.model.SwipeAction
+import app.huashan.reedflow.model.SyncAccount
+import app.huashan.reedflow.model.TimelineScope
+import app.huashan.reedflow.sync.CloudAndLocalSyncCoordinator
+import app.huashan.reedflow.sync.MinifluxSyncClient
+import app.huashan.reedflow.sync.PeriodicFeedSyncWorker
+import app.huashan.reedflow.ui.theme.AppearanceMode
+import app.huashan.reedflow.ui.theme.BuiltInWenKaiFontFamily
+import app.huashan.reedflow.ui.theme.FontDownloadStatus
+import app.huashan.reedflow.ui.theme.ReaderFontChoice
+import app.huashan.reedflow.ui.theme.ReaderFontManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Cache
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.TimeUnit
+
+sealed interface ReedFlowRoute {
+    data object Subscriptions : ReedFlowRoute
+    data class Timeline(val scope: TimelineScope) : ReedFlowRoute
+    data class Reader(val articleId: Long, val returnScope: TimelineScope) : ReedFlowRoute
+    data object AddAndAccounts : ReedFlowRoute
+    data object ConnectMiniflux : ReedFlowRoute
+    data object SettingsAndSync : ReedFlowRoute
+    data object PrivacyAndLicenses : ReedFlowRoute
+}
+
+data class ReedFlowUiState(
+    val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
+    val bottomFilter: FeedFilter = FeedFilter.UNREAD,
+    val accounts: List<SyncAccount> = emptyList(),
+    val feeds: List<FeedSubscription> = emptyList(),
+    val folderGroups: List<FolderGroup> = emptyList(),
+    val collapsedFolders: Set<String> = emptySet(),
+    val articles: List<ArticleItem> = emptyList(),
+    val totalUnreadCount: Int = 0,
+    val totalStarredCount: Int = 0,
+    val todayCount: Int = 0,
+    val preferences: ReaderPreferences = ReaderPreferences(),
+    val fontStatus: FontDownloadStatus = FontDownloadStatus(),
+    val activeReaderFontFamily: FontFamily = BuiltInWenKaiFontFamily,
+    val isSyncing: Boolean = false,
+    val isDiscoveringFeed: Boolean = false,
+    val discoveredCandidate: DiscoveredFeedCandidate? = null,
+    val isConnectingAccount: Boolean = false,
+    val isExtractingFullText: Boolean = false,
+    val searchQuery: String = "",
+    val isSearchActive: Boolean = false,
+    val statusMessage: String? = null,
+    val cacheSizeLabel: String = "0.0 MB"
+)
+
+class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
+    private val memoryCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    suspend fun load(url: String, maxDimPx: Int): Bitmap? {
+        if (url.isBlank()) return null
+        val cacheKey = "$maxDimPx:$url"
+        memoryCache.get(cacheKey)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "ReedFlow/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val bytes = resp.body?.bytes() ?: return@use null
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
+                    var sample = 1
+                    while (bounds.outWidth / sample > maxDimPx * 2 || bounds.outHeight / sample > maxDimPx * 2) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bmp ->
+                        memoryCache.put(cacheKey, bmp)
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+}
+
+class ReedFlowViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val httpCacheDir = File(application.cacheDir, "reedflow_http_cache")
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .cache(Cache(httpCacheDir, 64L * 1024L * 1024L))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    val bitmapLoader = RemoteBitmapLoader(httpClient)
+    private val database = ReedFlowDatabase(application)
+    private val vault = CredentialVault(application)
+    private val preferencesStore = PreferencesStore(application)
+    private val fontManager = ReaderFontManager(application, httpClient)
+    private val syncCoordinator = CloudAndLocalSyncCoordinator(database, vault, preferencesStore, httpClient)
+
+    private data class TransientState(
+        val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
+        val bottomFilter: FeedFilter = FeedFilter.UNREAD,
+        val collapsedFolders: Set<String> = emptySet(),
+        val isSyncing: Boolean = false,
+        val isDiscoveringFeed: Boolean = false,
+        val discoveredCandidate: DiscoveredFeedCandidate? = null,
+        val isConnectingAccount: Boolean = false,
+        val isExtractingFullText: Boolean = false,
+        val searchQuery: String = "",
+        val isSearchActive: Boolean = false,
+        val statusMessage: String? = null
+    )
+
+    private val transient = MutableStateFlow(TransientState())
+
+    val uiState: StateFlow<ReedFlowUiState> = combine(
+        database.revision,
+        preferencesStore.state,
+        fontManager.status,
+        transient
+    ) { _, prefs, fontStatus, tr ->
+        val accounts = database.getAccounts()
+        val feeds = database.getFeedsWithUnreadCounts()
+        val articles = database.getArticles(limit = 600)
+
+        val filteredFeedsForDirectory = when (tr.bottomFilter) {
+            FeedFilter.UNREAD -> feeds.filter { it.unreadCount > 0 }
+            FeedFilter.STARRED -> {
+                val starredFeedIds = articles.filter { it.isStarred }.map { it.feedId }.toSet()
+                feeds.filter { it.id in starredFeedIds }
+            }
+            FeedFilter.ALL -> feeds
+        }
+
+        val groups = filteredFeedsForDirectory
+            .groupBy { it.folderTitle.ifBlank { "Subscriptions" } }
+            .map { (folder, list) ->
+                FolderGroup(
+                    title = folder,
+                    feeds = list,
+                    unreadCount = list.sumOf { it.unreadCount }
+                )
+            }
+            .sortedBy { it.title }
+
+        val todayLocal = LocalDate.now()
+        val zone = ZoneId.systemDefault()
+        val todayCount = articles.count { item ->
+            Instant.ofEpochMilli(item.publishedEpochMs).atZone(zone).toLocalDate() == todayLocal
+        }
+
+        val cacheBytes = (httpCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
+            fontManager.cachedFontsSizeBytes()
+        val cacheMb = String.format(java.util.Locale.US, "%.1f MB", cacheBytes / (1024.0 * 1024.0))
+
+        ReedFlowUiState(
+            route = tr.route,
+            bottomFilter = tr.bottomFilter,
+            accounts = accounts,
+            feeds = feeds,
+            folderGroups = groups,
+            collapsedFolders = tr.collapsedFolders,
+            articles = articles,
+            totalUnreadCount = articles.count { it.isUnread },
+            totalStarredCount = articles.count { it.isStarred },
+            todayCount = todayCount,
+            preferences = prefs,
+            fontStatus = fontStatus,
+            activeReaderFontFamily = fontManager.resolveFontFamily(prefs.readerFontChoice),
+            isSyncing = tr.isSyncing,
+            isDiscoveringFeed = tr.isDiscoveringFeed,
+            discoveredCandidate = tr.discoveredCandidate,
+            isConnectingAccount = tr.isConnectingAccount,
+            isExtractingFullText = tr.isExtractingFullText,
+            searchQuery = tr.searchQuery,
+            isSearchActive = tr.isSearchActive,
+            statusMessage = tr.statusMessage,
+            cacheSizeLabel = cacheMb
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReedFlowUiState())
+
+    init {
+        PeriodicFeedSyncWorker.schedule(application, preferencesStore.state.value.syncIntervalMinutes)
+    }
+
+    fun navigateTo(route: ReedFlowRoute) {
+        transient.update {
+            it.copy(
+                route = route,
+                isSearchActive = false,
+                searchQuery = "",
+                statusMessage = null
+            )
+        }
+    }
+
+    fun openTimeline(scope: TimelineScope) {
+        val matchingFilter = when (scope) {
+            TimelineScope.Starred -> FeedFilter.STARRED
+            TimelineScope.AllUnread -> FeedFilter.UNREAD
+            TimelineScope.AllItems, TimelineScope.Today -> FeedFilter.ALL
+            is TimelineScope.Folder, is TimelineScope.Feed -> transient.value.bottomFilter
+        }
+        transient.update {
+            it.copy(
+                route = ReedFlowRoute.Timeline(scope),
+                bottomFilter = matchingFilter,
+                isSearchActive = false,
+                searchQuery = ""
+            )
+        }
+    }
+
+    fun openArticle(article: ArticleItem, currentScope: TimelineScope) {
+        if (article.isUnread) {
+            database.setArticleUnread(article, unread = false)
+            flushPendingAsync(article.accountId)
+        }
+        transient.update {
+            it.copy(route = ReedFlowRoute.Reader(article.id, currentScope))
+        }
+        if (preferencesStore.state.value.autoFullTextEnabled && article.fullContentHtml.isNullOrBlank()) {
+            toggleFullText(article)
+        }
+    }
+
+    fun setBottomFilter(filter: FeedFilter) {
+        transient.update { it.copy(bottomFilter = filter) }
+    }
+
+    fun toggleFolderCollapsed(folderTitle: String) {
+        transient.update { cur ->
+            val next = if (folderTitle in cur.collapsedFolders) {
+                cur.collapsedFolders - folderTitle
+            } else {
+                cur.collapsedFolders + folderTitle
+            }
+            cur.copy(collapsedFolders = next)
+        }
+    }
+
+    fun setSearchActive(active: Boolean) {
+        transient.update { it.copy(isSearchActive = active, searchQuery = if (active) it.searchQuery else "") }
+    }
+
+    fun setSearchQuery(query: String) {
+        transient.update { it.copy(searchQuery = query) }
+    }
+
+    fun clearStatusMessage() {
+        transient.update { it.copy(statusMessage = null) }
+    }
+
+    fun refreshFeeds() {
+        if (transient.value.isSyncing) return
+        viewModelScope.launch {
+            transient.update { it.copy(isSyncing = true, statusMessage = null) }
+            val res = syncCoordinator.syncAllEnabledAccounts()
+            transient.update {
+                it.copy(
+                    isSyncing = false,
+                    statusMessage = res.fold(
+                        onSuccess = { count -> "Synced $count feeds" },
+                        onFailure = { err -> "Sync warning: ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun toggleArticleRead(article: ArticleItem) {
+        database.setArticleUnread(article, unread = !article.isUnread)
+        flushPendingAsync(article.accountId)
+    }
+
+    fun toggleArticleStar(article: ArticleItem) {
+        database.setArticleStarred(article, starred = !article.isStarred)
+        flushPendingAsync(article.accountId)
+    }
+
+    fun handleSwipe(article: ArticleItem, action: SwipeAction) {
+        when (action) {
+            SwipeAction.TOGGLE_READ -> toggleArticleRead(article)
+            SwipeAction.TOGGLE_STAR -> toggleArticleStar(article)
+            SwipeAction.NONE -> Unit
+        }
+    }
+
+    fun markVisibleRead(articles: List<ArticleItem>) {
+        val unreadList = articles.filter { it.isUnread }
+        if (unreadList.isEmpty()) return
+        database.markArticlesReadBatch(unreadList)
+        unreadList.map { it.accountId }.distinct().forEach(::flushPendingAsync)
+        transient.update { it.copy(statusMessage = "Marked ${unreadList.size} articles as read") }
+    }
+
+    fun toggleBionicReading() {
+        preferencesStore.update { it.copy(bionicReadingEnabled = !it.bionicReadingEnabled) }
+    }
+
+    fun toggleFullText(article: ArticleItem) {
+        if (!article.fullContentHtml.isNullOrBlank()) {
+            database.saveExtractedFullText(article.id, null)
+            return
+        }
+        if (transient.value.isExtractingFullText) return
+        viewModelScope.launch {
+            transient.update { it.copy(isExtractingFullText = true, statusMessage = null) }
+            val res = syncCoordinator.fetchFullTextForArticle(article)
+            transient.update {
+                it.copy(
+                    isExtractingFullText = false,
+                    statusMessage = res.exceptionOrNull()?.let { err -> "Full-text: ${err.message}" }
+                )
+            }
+        }
+    }
+
+    fun selectReaderFont(choice: ReaderFontChoice) {
+        if (fontManager.isAvailable(choice)) {
+            preferencesStore.update { it.copy(readerFontChoice = choice) }
+            return
+        }
+        viewModelScope.launch {
+            transient.update { it.copy(statusMessage = "Downloading ${choice.displayName}…") }
+            fontManager.ensureDownloaded(choice).fold(
+                onSuccess = {
+                    preferencesStore.update { it.copy(readerFontChoice = choice) }
+                    transient.update { it.copy(statusMessage = "${choice.displayName} cached for offline reading") }
+                },
+                onFailure = { err ->
+                    transient.update { it.copy(statusMessage = "Font download failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun stepFontSize(deltaSp: Float) {
+        preferencesStore.update {
+            it.copy(readerFontSizeSp = (it.readerFontSizeSp + deltaSp).coerceIn(14f, 23f))
+        }
+    }
+
+    fun setAppearanceMode(mode: AppearanceMode) {
+        preferencesStore.update { it.copy(appearanceMode = mode) }
+    }
+
+    fun updatePreference(transform: (ReaderPreferences) -> ReaderPreferences) {
+        preferencesStore.update(transform)
+        PeriodicFeedSyncWorker.schedule(getApplication(), preferencesStore.state.value.syncIntervalMinutes)
+    }
+
+    fun discoverFeed(rawUrl: String) {
+        if (rawUrl.isBlank() || transient.value.isDiscoveringFeed) return
+        viewModelScope.launch {
+            transient.update { it.copy(isDiscoveringFeed = true, discoveredCandidate = null, statusMessage = null) }
+            val res = syncCoordinator.discoverFeedCandidate(rawUrl)
+            transient.update {
+                it.copy(
+                    isDiscoveringFeed = false,
+                    discoveredCandidate = res.getOrNull(),
+                    statusMessage = res.exceptionOrNull()?.message
+                )
+            }
+        }
+    }
+
+    fun clearDiscoveredCandidate() {
+        transient.update { it.copy(discoveredCandidate = null) }
+    }
+
+    fun subscribeDiscoveredFeed(candidate: DiscoveredFeedCandidate, folderTitle: String) {
+        viewModelScope.launch {
+            transient.update { it.copy(isDiscoveringFeed = true, statusMessage = null) }
+            val res = syncCoordinator.subscribeFeed(candidate, folderTitle.ifBlank { "Subscriptions" })
+            transient.update {
+                it.copy(
+                    isDiscoveringFeed = false,
+                    discoveredCandidate = if (res.isSuccess) null else it.discoveredCandidate,
+                    statusMessage = res.fold(
+                        onSuccess = { "Subscribed to ${candidate.title}" },
+                        onFailure = { err -> "Subscribe failed: ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun connectMiniflux(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        testOnly: Boolean = false
+    ) {
+        if (serverUrl.isBlank() || credentialValue.isBlank()) {
+            transient.update { it.copy(statusMessage = "Please enter Server URL and API Key / Password") }
+            return
+        }
+        viewModelScope.launch {
+            transient.update { it.copy(isConnectingAccount = true, statusMessage = null) }
+            if (testOnly) {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        syncCoordinator.minifluxClient.verifyMe(serverUrl, authMode, username, credentialValue)
+                    }
+                }
+                transient.update {
+                    it.copy(
+                        isConnectingAccount = false,
+                        statusMessage = res.fold(
+                            onSuccess = { u -> "Connection verified: Miniflux user '$u'" },
+                            onFailure = { err -> "Test failed: ${err.message}" }
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val res = syncCoordinator.verifyAndConnectMiniflux(serverUrl, authMode, username, credentialValue)
+            transient.update {
+                it.copy(
+                    isConnectingAccount = false,
+                    route = if (res.isSuccess) ReedFlowRoute.Subscriptions else it.route,
+                    statusMessage = res.fold(
+                        onSuccess = { u -> "Miniflux ($u) connected & synced" },
+                        onFailure = { err -> "Miniflux error: ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun connectFeedbin(email: String, credentialValue: String, onSuccessClose: () -> Unit) {
+        viewModelScope.launch {
+            transient.update { it.copy(isConnectingAccount = true, statusMessage = null) }
+            val res = syncCoordinator.verifyAndConnectFeedbin(email, credentialValue)
+            transient.update {
+                it.copy(
+                    isConnectingAccount = false,
+                    statusMessage = res.fold(
+                        onSuccess = {
+                            onSuccessClose()
+                            "Feedbin account connected & synced"
+                        },
+                        onFailure = { err -> "Feedbin error: ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun connectInoreader(oauthToken: String, onSuccessClose: () -> Unit) {
+        viewModelScope.launch {
+            transient.update { it.copy(isConnectingAccount = true, statusMessage = null) }
+            val res = syncCoordinator.verifyAndConnectInoreader(oauthToken)
+            transient.update {
+                it.copy(
+                    isConnectingAccount = false,
+                    statusMessage = res.fold(
+                        onSuccess = { u ->
+                            onSuccessClose()
+                            "Inoreader ($u) connected & synced"
+                        },
+                        onFailure = { err -> "Inoreader error: ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun removeAccount(account: SyncAccount) {
+        if (account.provider == AccountProvider.LOCAL) return
+        vault.removeAccountCredential(account.id)
+        database.deleteAccount(account.id)
+        transient.update { it.copy(statusMessage = "Removed ${account.title}") }
+    }
+
+    fun importOpmlXml(xmlText: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val outlines = FeedAndOpmlParser.parseOpml(xmlText)
+                if (outlines.isEmpty()) error("No RSS/Atom outlines found in OPML")
+                val localAccountId = database.ensureLocalAccount()
+                for (item in outlines) {
+                    database.upsertFeed(
+                        accountId = localAccountId,
+                        remoteId = item.xmlUrl,
+                        folderTitle = item.folderTitle,
+                        title = item.title,
+                        feedUrl = item.xmlUrl,
+                        siteUrl = item.htmlUrl,
+                        iconUrl = MinifluxSyncClient.deriveOriginFaviconUrl(item.htmlUrl.ifBlank { item.xmlUrl })
+                    )
+                }
+                outlines.size
+            }.fold(
+                onSuccess = { count ->
+                    transient.update { it.copy(statusMessage = "Imported $count feeds from OPML — refreshing…") }
+                    refreshFeeds()
+                },
+                onFailure = { err ->
+                    transient.update { it.copy(statusMessage = "OPML import error: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun exportOpmlXml(): String =
+        FeedAndOpmlParser.exportOpml(database.getFeedsWithUnreadCounts())
+
+    fun clearOfflineCaches() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { httpClient.cache?.evictAll() }
+            database.clearExtractedCache()
+            fontManager.clearDownloadedFonts()
+            if (!preferencesStore.state.value.readerFontChoice.isBuiltIn) {
+                preferencesStore.update { it.copy(readerFontChoice = ReaderFontChoice.LXGW_WENKAI) }
+            }
+            transient.update { it.copy(statusMessage = "Offline image, full-text & downloaded font caches cleared") }
+        }
+    }
+
+    private fun flushPendingAsync(accountId: Long) {
+        viewModelScope.launch {
+            runCatching { syncCoordinator.flushAccountPendingQueue(accountId) }
+        }
+    }
+}

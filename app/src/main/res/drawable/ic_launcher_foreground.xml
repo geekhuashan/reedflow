@@ -4,17 +4,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Editorial card lines & terracotta signal dot -->
     <path
-        android:fillColor="#1E1C19"
-        android:pathData="M33,36h30a3,3 0,0 1,0 6h-30a3,3 0,0 1,0 -6z" />
+        android:fillColor="#1C1C1E"
+        android:pathData="M33,36h29a2.8,2.8 0,0 1,0 5.6h-29a2.8,2.8 0,0 1,0 -5.6z" />
     <path
-        android:fillColor="#1E1C19"
-        android:pathData="M33,51h42a3,3 0,0 1,0 6h-42a3,3 0,0 1,0 -6z" />
+        android:fillColor="#1C1C1E"
+        android:pathData="M33,51.2h42a2.8,2.8 0,0 1,0 5.6h-42a2.8,2.8 0,0 1,0 -5.6z" />
     <path
-        android:fillColor="#6D665C"
-        android:pathData="M33,66h26a3,3 0,0 1,0 6h-26a3,3 0,0 1,0 -6z" />
+        android:fillColor="#76767A"
+        android:pathData="M33,66.4h26a2.8,2.8 0,0 1,0 5.6h-26a2.8,2.8 0,0 1,0 -5.6z" />
     <path
-        android:fillColor="#C85A32"
-        android:pathData="M72,39m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+        android:fillColor="#1C1C1E"
+        android:pathData="M71.5,38.8m-4.2,0a4.2,4.2 0,1 1,8.4 0a4.2,4.2 0,1 1,-8.4 0" />
 </vector>

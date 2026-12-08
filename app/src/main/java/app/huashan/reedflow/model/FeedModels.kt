@@ -1,75 +1,148 @@
 package app.huashan.reedflow.model
 
-enum class FeedFilter(val label: String) {
-    STARRED("Starred"),
-    UNREAD("Unread"),
-    ALL("All")
+import app.huashan.reedflow.ui.theme.AppearanceMode
+import app.huashan.reedflow.ui.theme.ReaderFontChoice
+
+enum class AccountProvider(val id: String, val displayName: String) {
+    LOCAL("local", "On-Device Local RSS"),
+    MINIFLUX("miniflux", "Miniflux (Self-Hosted)"),
+    FEEDBIN("feedbin", "Feedbin"),
+    INOREADER("inoreader", "Inoreader");
+
+    companion object {
+        fun fromId(id: String?): AccountProvider =
+            entries.firstOrNull { it.id == id } ?: LOCAL
+    }
 }
 
-data class ArticleItem(
-    val id: String,
-    val feedTitle: String,
+enum class MinifluxAuthMode {
+    API_TOKEN,
+    BASIC_CREDENTIAL
+}
+
+enum class FeedFilter(val label: String) {
+    STARRED("STARRED"),
+    UNREAD("UNREAD"),
+    ALL("ALL")
+}
+
+enum class SwipeAction(val id: String, val label: String) {
+    TOGGLE_READ("toggle_read", "○ Toggle Read"),
+    TOGGLE_STAR("toggle_star", "☆ Toggle Star"),
+    NONE("none", "Disabled");
+
+    companion object {
+        fun fromId(id: String?): SwipeAction =
+            entries.firstOrNull { it.id == id } ?: TOGGLE_READ
+    }
+}
+
+sealed interface TimelineScope {
+    val title: String
+
+    data object AllUnread : TimelineScope {
+        override val title: String = "All Unread"
+    }
+
+    data object Starred : TimelineScope {
+        override val title: String = "Starred"
+    }
+
+    data object Today : TimelineScope {
+        override val title: String = "Today"
+    }
+
+    data object AllItems : TimelineScope {
+        override val title: String = "All Items"
+    }
+
+    data class Folder(val folderName: String) : TimelineScope {
+        override val title: String get() = folderName
+    }
+
+    data class Feed(val feedId: Long, val feedTitle: String) : TimelineScope {
+        override val title: String get() = feedTitle
+    }
+}
+
+data class SyncAccount(
+    val id: Long,
+    val provider: AccountProvider,
     val title: String,
-    val summary: String,
-    val body: String,
-    val publishedLabel: String,
-    val readingMinutes: Int,
-    val isUnread: Boolean = true,
-    val isStarred: Boolean = false
+    val serverUrl: String,
+    val username: String,
+    val authMode: MinifluxAuthMode = MinifluxAuthMode.API_TOKEN,
+    val lastSyncedEpochMs: Long = 0L,
+    val isEnabled: Boolean = true
 )
 
-fun List<ArticleItem>.filterBy(filter: FeedFilter): List<ArticleItem> = when (filter) {
-    FeedFilter.STARRED -> filter { it.isStarred }
-    FeedFilter.UNREAD -> filter { it.isUnread }
-    FeedFilter.ALL -> this
+data class FeedSubscription(
+    val id: Long,
+    val accountId: Long,
+    val remoteId: String,
+    val folderTitle: String,
+    val title: String,
+    val feedUrl: String,
+    val siteUrl: String,
+    val iconUrl: String,
+    val unreadCount: Int = 0
+)
+
+data class FolderGroup(
+    val title: String,
+    val feeds: List<FeedSubscription>,
+    val unreadCount: Int
+)
+
+data class ArticleItem(
+    val id: Long,
+    val accountId: Long,
+    val remoteId: String,
+    val feedId: Long,
+    val feedTitle: String,
+    val feedIconUrl: String,
+    val folderTitle: String,
+    val title: String,
+    val author: String,
+    val articleUrl: String,
+    val summary: String,
+    val contentHtml: String,
+    val fullContentHtml: String?,
+    val thumbnailUrl: String?,
+    val publishedEpochMs: Long,
+    val changedAt: String,
+    val readingMinutes: Int,
+    val isUnread: Boolean,
+    val isStarred: Boolean
+) {
+    val activeHtml: String
+        get() = fullContentHtml?.takeIf { it.isNotBlank() } ?: contentHtml
 }
 
-fun List<ArticleItem>.toggleRead(articleId: String): List<ArticleItem> = map { item ->
-    if (item.id == articleId) item.copy(isUnread = !item.isUnread) else item
+data class ReaderPreferences(
+    val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    val readerFontChoice: ReaderFontChoice = ReaderFontChoice.LXGW_WENKAI,
+    val readerFontSizeSp: Float = 17.5f,
+    val bionicReadingEnabled: Boolean = false,
+    val autoFullTextEnabled: Boolean = false,
+    val syncChangedContent: Boolean = true,
+    val useMinifluxFetchContent: Boolean = true,
+    val swipeRightAction: SwipeAction = SwipeAction.TOGGLE_READ,
+    val swipeLeftAction: SwipeAction = SwipeAction.TOGGLE_STAR,
+    val syncIntervalMinutes: Int = 30
+)
+
+enum class PendingSyncOperation(val code: String) {
+    MARK_READ("mark_read"),
+    MARK_UNREAD("mark_unread"),
+    STAR("star"),
+    UNSTAR("unstar")
 }
 
-fun List<ArticleItem>.markRead(articleId: String): List<ArticleItem> = map { item ->
-    if (item.id == articleId) item.copy(isUnread = false) else item
-}
-
-fun List<ArticleItem>.toggleStar(articleId: String): List<ArticleItem> = map { item ->
-    if (item.id == articleId) item.copy(isStarred = !item.isStarred) else item
-}
-
-object SampleFeeds {
-    val initialArticles: List<ArticleItem> = listOf(
-        ArticleItem(
-            id = "art-1",
-            feedTitle = "Daring Fireball",
-            title = "Quiet Software and Tactile Reading Flows",
-            summary = "Why restrained typography, predictable gestures, and local-first speed outlast noisy algorithmic feeds.",
-            body = "Great feed readers disappear behind the writing. When list transitions run at full refresh rate and every article is cached locally before you open it, reading becomes calm, deliberate, and completely yours.",
-            publishedLabel = "12m",
-            readingMinutes = 4,
-            isUnread = true,
-            isStarred = true
-        ),
-        ArticleItem(
-            id = "art-2",
-            feedTitle = "Android Developers Blog",
-            title = "Designing Edge-to-Edge Editorial Interfaces in Jetpack Compose",
-            summary = "Balancing system bar insets, warm paper contrast, and crisp serif/sans hierarchy across phones and foldables.",
-            body = "Modern Android layouts embrace edge-to-edge rendering from top status bar to navigation gesture bar. Pairing thoughtful padding with high-contrast ink tones keeps long-form articles effortless to scan.",
-            publishedLabel = "1h",
-            readingMinutes = 6,
-            isUnread = true,
-            isStarred = false
-        ),
-        ArticleItem(
-            id = "art-3",
-            feedTitle = "Stratechery",
-            title = "The Enduring Value of Open Syndication Protocols",
-            summary = "RSS, Atom, and JSON Feed remain the cleanest contract between independent writers and readers.",
-            body = "Open syndication asks for no lock-in and no tracking script. With OPML portability and optional self-hosted sync, readers retain full ownership of their subscriptions.",
-            publishedLabel = "4h",
-            readingMinutes = 8,
-            isUnread = false,
-            isStarred = true
-        )
-    )
-}
+data class DiscoveredFeedCandidate(
+    val title: String,
+    val feedUrl: String,
+    val siteUrl: String,
+    val formatLabel: String,
+    val iconUrl: String = ""
+)
