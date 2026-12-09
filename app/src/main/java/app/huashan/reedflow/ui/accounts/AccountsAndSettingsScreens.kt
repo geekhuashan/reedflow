@@ -532,45 +532,42 @@ fun SettingsAndSyncScreen(
                         SubPageContainer(title = "Reading") {
                             Text("ARTICLE TYPEFACE (SIL OFL OPEN-SOURCE)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
                             Spacer(modifier = Modifier.height(10.dp))
-                            ReaderFontChoice.entries.forEach { choice ->
-                                val selected = preferences.readerFontChoice == choice
-                                val cached = choice in fontStatus.cachedChoices
-                                val downloading = fontStatus.downloadingChoice == choice
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) palette.selectedRowBg else Color.Transparent)
-                                        .clickable { onSelectFont(choice) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = choice.displayName,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = palette.primaryInk
-                                        )
-                                        Text(
-                                            text = choice.licenseSummary,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = palette.mutedInk
-                                        )
-                                    }
-                                    Text(
-                                        text = when {
-                                            downloading -> "Downloading…"
-                                            selected -> "✓"
-                                            !cached -> "Download ↓"
-                                            else -> ""
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.secondaryInk
-                                    )
-                                }
+                            ReaderFontChoice.chineseChoices.forEach { choice ->
+                                ReaderFontSettingsRow(
+                                    title = choice.displayName,
+                                    subtitle = choice.licenseSummary,
+                                    selected = preferences.readerFontChoice == choice,
+                                    cached = choice in fontStatus.cachedChoices,
+                                    downloading = fontStatus.downloadingChoice == choice,
+                                    onClick = { onSelectFont(choice) }
+                                )
                                 Spacer(modifier = Modifier.height(4.dp))
+                            }
+
+                            if (ReaderFontChoice.supportsLatinPairing) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Text("ENGLISH TYPEFACE (LATIN LETTERS & DIGITS)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                                Spacer(modifier = Modifier.height(10.dp))
+                                ReaderFontSettingsRow(
+                                    title = "Same as article typeface",
+                                    subtitle = "English text uses the font above",
+                                    selected = preferences.readerLatinFontChoice == null,
+                                    cached = true,
+                                    downloading = false,
+                                    onClick = { onUpdatePreference { it.copy(readerLatinFontChoice = null) } }
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                ReaderFontChoice.latinChoices.forEach { choice ->
+                                    ReaderFontSettingsRow(
+                                        title = choice.displayName,
+                                        subtitle = choice.licenseSummary,
+                                        selected = preferences.readerLatinFontChoice == choice,
+                                        cached = choice in fontStatus.cachedChoices,
+                                        downloading = fontStatus.downloadingChoice == choice,
+                                        onClick = { onSelectFont(choice) }
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(18.dp))
@@ -2045,4 +2042,51 @@ private fun CloudAccountDialog(
             }
         }
     )
+}
+
+/** One selectable typeface in Settings → Reading: name, licence/size line and its download state. */
+@Composable
+private fun ReaderFontSettingsRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    cached: Boolean,
+    downloading: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) palette.selectedRowBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = palette.primaryInk
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.mutedInk
+            )
+        }
+        Text(
+            text = when {
+                downloading -> "Downloading…"
+                selected -> "✓"
+                !cached -> "Download ↓"
+                else -> ""
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.secondaryInk
+        )
+    }
 }

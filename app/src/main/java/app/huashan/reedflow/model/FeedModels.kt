@@ -182,6 +182,8 @@ data class ArticleItem(
 data class ReaderPreferences(
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val readerFontChoice: ReaderFontChoice = ReaderFontChoice.LXGW_WENKAI,
+    /** Optional English font for Latin letters and digits; null = same as [readerFontChoice]. */
+    val readerLatinFontChoice: ReaderFontChoice? = null,
     val readerFontSizeSp: Float = DEFAULT_FONT_SIZE_SP,
     val useDefaultFontSize: Boolean = true,
     val readerLineSpacing: Float = DEFAULT_LINE_SPACING,

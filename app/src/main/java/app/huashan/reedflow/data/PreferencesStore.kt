@@ -44,6 +44,7 @@ class PreferencesStore(context: Context) {
         return ReaderPreferences(
             appearanceMode = appearance,
             readerFontChoice = ReaderFontChoice.fromId(prefs.getString("reader_font", ReaderFontChoice.LXGW_WENKAI.id)),
+            readerLatinFontChoice = ReaderFontChoice.latinFromId(prefs.getString("reader_latin_font", null)),
             readerFontSizeSp = migratedSize.coerceIn(14f, 30f),
             useDefaultFontSize = useDefaultSize,
             readerLineSpacing = prefs.getFloat("reader_line_spacing", ReaderPreferences.DEFAULT_LINE_SPACING).coerceIn(1.2f, 2.2f),
@@ -76,6 +77,7 @@ class PreferencesStore(context: Context) {
         prefs.edit()
             .putString("appearance", next.appearanceMode.name)
             .putString("reader_font", next.readerFontChoice.id)
+            .putString("reader_latin_font", next.readerLatinFontChoice?.id)
             .putFloat("reader_font_size_sp", next.readerFontSizeSp.coerceIn(14f, 30f))
             .putBoolean("use_default_font_size", next.useDefaultFontSize)
             .putFloat("reader_line_spacing", next.readerLineSpacing.coerceIn(1.2f, 2.2f))

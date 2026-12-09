@@ -39,6 +39,7 @@ import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.BuiltInWenKaiFontFamily
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
 import app.huashan.reedflow.ui.theme.ReaderFontChoice
+import app.huashan.reedflow.ui.theme.ReaderFontScript
 import app.huashan.reedflow.ui.theme.ReaderFontManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -841,7 +842,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             totalItemCount = accountTotal,
             preferences = prefs,
             fontStatus = fontStatus,
-            activeReaderFontFamily = fontManager.resolveFontFamily(prefs.readerFontChoice),
+            activeReaderFontFamily = fontManager.resolveFontFamily(prefs.readerFontChoice, prefs.readerLatinFontChoice),
             isSyncing = tr.isSyncing,
             isDiscoveringFeed = tr.isDiscoveringFeed,
             discoveredCandidate = tr.discoveredCandidate,
@@ -1299,9 +1300,15 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Picks the main (Chinese) font or, for a LATIN choice, the English font; downloads it first if needed. */
     fun selectReaderFont(choice: ReaderFontChoice) {
+        val apply: (ReaderPreferences) -> ReaderPreferences = if (choice.script == ReaderFontScript.LATIN) {
+            { it.copy(readerLatinFontChoice = choice) }
+        } else {
+            { it.copy(readerFontChoice = choice) }
+        }
         if (fontManager.isAvailable(choice)) {
-            preferencesStore.update { it.copy(readerFontChoice = choice) }
+            preferencesStore.update(apply)
             return
         }
         viewModelScope.launch {
@@ -1310,7 +1317,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 vault.readNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT)
             }.fold(
                 onSuccess = {
-                    preferencesStore.update { it.copy(readerFontChoice = choice) }
+                    preferencesStore.update(apply)
                     transient.update { it.copy(statusMessage = "${choice.displayName} cached for offline reading") }
                 },
                 onFailure = { err ->
@@ -1580,6 +1587,9 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             fontManager.clearDownloadedFonts()
             if (!preferencesStore.state.value.readerFontChoice.isBuiltIn) {
                 preferencesStore.update { it.copy(readerFontChoice = ReaderFontChoice.LXGW_WENKAI) }
+            }
+            if (preferencesStore.state.value.readerLatinFontChoice != null) {
+                preferencesStore.update { it.copy(readerLatinFontChoice = null) }
             }
             refreshCacheSizeNow()
             transient.update { it.copy(statusMessage = "Offline image, icon, full-text & downloaded font caches cleared") }

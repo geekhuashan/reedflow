@@ -115,6 +115,7 @@ import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
 import app.huashan.reedflow.ui.theme.ReaderFontChoice
+import app.huashan.reedflow.ui.theme.ReaderFontScript
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -971,6 +972,7 @@ private fun ReederReaderAppearanceSheet(
 
     var showThemeMenu by remember { mutableStateOf(false) }
     var showFontMenu by remember { mutableStateOf(false) }
+    var showLatinFontMenu by remember { mutableStateOf(false) }
 
     val themeLabel = when (preferences.appearanceMode) {
         AppearanceMode.SYSTEM -> "Automatic Light/Dark"
@@ -982,6 +984,7 @@ private fun ReederReaderAppearanceSheet(
         ReaderFontChoice.LXGW_WENKAI -> "Default"
         else -> preferences.readerFontChoice.displayName
     }
+    val latinFontLabel = preferences.readerLatinFontChoice?.displayName ?: "Same as Font"
 
     Column(
         modifier = Modifier
@@ -1116,7 +1119,7 @@ private fun ReederReaderAppearanceSheet(
                 ) {
                     Text("Font", fontSize = 16.sp, color = palette.primaryInk)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val downloading = fontStatus.downloadingChoice != null
+                        val downloading = fontStatus.downloadingChoice?.script == ReaderFontScript.CHINESE
                         Text(
                             text = if (downloading) "$fontLabel …" else fontLabel,
                             fontSize = 15.5.sp,
@@ -1131,7 +1134,7 @@ private fun ReederReaderAppearanceSheet(
                     onDismissRequest = { showFontMenu = false },
                     containerColor = cardBg
                 ) {
-                    ReaderFontChoice.entries.forEach { choice ->
+                    ReaderFontChoice.chineseChoices.forEach { choice ->
                         val selected = preferences.readerFontChoice == choice
                         val cached = choice in fontStatus.cachedChoices
                         val name = if (choice == ReaderFontChoice.LXGW_WENKAI) {
@@ -1154,6 +1157,70 @@ private fun ReederReaderAppearanceSheet(
                                 onSelectFont(choice)
                             }
                         )
+                    }
+                }
+            }
+
+            if (ReaderFontChoice.supportsLatinPairing) {
+                // English letters and digits can use their own font; Chinese text keeps the font above.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showLatinFontMenu = true }
+                        .padding(vertical = 7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("English font", fontSize = 16.sp, color = palette.primaryInk)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val downloading = fontStatus.downloadingChoice?.script == ReaderFontScript.LATIN
+                            Text(
+                                text = if (downloading) "$latinFontLabel …" else latinFontLabel,
+                                fontSize = 15.5.sp,
+                                color = palette.mutedInk
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            MonochromeChevronDownGlyph(tint = palette.mutedInk, size = 13.dp)
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showLatinFontMenu,
+                        onDismissRequest = { showLatinFontMenu = false },
+                        containerColor = cardBg
+                    ) {
+                        val followSelected = preferences.readerLatinFontChoice == null
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (followSelected) "✓ Same as Font" else "Same as Font",
+                                    color = palette.primaryInk
+                                )
+                            },
+                            onClick = {
+                                showLatinFontMenu = false
+                                onUpdatePreference { it.copy(readerLatinFontChoice = null) }
+                            }
+                        )
+                        ReaderFontChoice.latinChoices.forEach { choice ->
+                            val selected = preferences.readerLatinFontChoice == choice
+                            val cached = choice in fontStatus.cachedChoices
+                            val name = if (cached) choice.displayName else "${choice.displayName} ↓"
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (selected) "✓ $name" else name,
+                                        color = palette.primaryInk
+                                    )
+                                },
+                                onClick = {
+                                    showLatinFontMenu = false
+                                    onSelectFont(choice)
+                                }
+                            )
+                        }
                     }
                 }
             }
