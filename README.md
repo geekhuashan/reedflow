@@ -35,7 +35,7 @@ reedflow/
 
 ## 阅读字体和下载来源
 
-在 **Settings & Sync → Reading** 管理字体，也可在文章底部的外观菜单即时切换。思源黑体随安装包提供，霞鹜文楷、思源宋体、朱雀仿宋和英文库点击后下载并缓存，可离线使用。
+在 **Settings & Sync → Reading** 管理字体，也可在文章顶部的 **⋯** 菜单即时切换。思源黑体随安装包提供，霞鹜文楷、思源宋体、朱雀仿宋和英文库点击后下载并缓存，可离线使用。
 
 - 中文使用 [Adobe 思源黑体](https://github.com/adobe-fonts/source-han-sans/tree/2.005R)、[Adobe 思源宋体](https://github.com/adobe-fonts/source-han-serif/tree/2.003R)、[霞鹜文楷屏幕阅读版](https://github.com/lxgw/LxgwWenKai-Screen/releases/tag/v1.530)、[朱雀仿宋](https://github.com/TrionesType/zhuque/releases/tag/v0.212)以及原有资源圆体。MiSans 从[小米官网](https://hyperos.mi.com/font/zh/)下载后导入。
 - 英文包括 Roboto、Poppins、Open Sans、Lato、Montserrat、Inter、Source Serif 4、Playfair Display 和 JetBrains Mono，以及原有的 Literata、Lora、IBM Plex Sans、Atkinson Hyperlegible。Android 10 及以上可在同一篇文章里单独选英文款式。
