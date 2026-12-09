@@ -682,6 +682,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                                     onOpenConnectMiniflux = { editId ->
                                         viewModel.navigateTo(ReedFlowRoute.ConnectMiniflux(editAccountId = editId))
                                     },
+                                    onConnectReadwise = viewModel::connectReadwise,
                                     onConnectFeedbin = viewModel::connectFeedbin,
                                     onConnectInoreader = viewModel::connectInoreader,
                                     onImportOpmlText = viewModel::importOpmlXml,
@@ -726,6 +727,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                                     isSyncing = state.isSyncing,
                                     selfUpdateEnabled = state.selfUpdateEnabled,
                                     hasGithubUpdateToken = state.hasGithubUpdateToken,
+                                    hasReadwiseToken = state.hasReadwiseToken,
                                     selfUpdateStatus = state.selfUpdateStatus,
                                     onBack = { viewModel.navigateTo(lastReadingRoute) },
                                     onRefreshNow = viewModel::refreshFeeds,
@@ -744,6 +746,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                                     onClearCaches = viewModel::clearOfflineCaches,
                                     onOpenPrivacyAndLicenses = { viewModel.navigateTo(ReedFlowRoute.PrivacyAndLicenses) },
                                     onSaveGithubToken = viewModel::saveGithubUpdateToken,
+                                    onSaveStandaloneReadwiseToken = viewModel::saveStandaloneReadwiseToken,
                                     onCheckSelfUpdate = viewModel::checkSelfUpdate,
                                     onDownloadUpdate = viewModel::downloadAndInstallUpdate,
                                     onInstallDownloadedApk = viewModel::installDownloadedUpdate
@@ -999,7 +1002,7 @@ private fun AccountsHubScreen(
                                 color = palette.primaryInk
                             )
                             Text(
-                                text = "Miniflux, Feedbin, Inoreader, or Local RSS",
+                                text = "Miniflux, Readwise, Feedbin, Inoreader, or Local RSS",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 15.sp),
                                 color = palette.mutedInk
                             )

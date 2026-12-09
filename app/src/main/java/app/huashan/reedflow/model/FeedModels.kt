@@ -6,12 +6,25 @@ import app.huashan.reedflow.ui.theme.ReaderFontChoice
 enum class AccountProvider(val id: String, val displayName: String) {
     LOCAL("local", "On-Device Local RSS"),
     MINIFLUX("miniflux", "Miniflux (Self-Hosted)"),
+    READWISE("readwise", "Readwise Reader"),
     FEEDBIN("feedbin", "Feedbin"),
     INOREADER("inoreader", "Inoreader");
 
     companion object {
         fun fromId(id: String?): AccountProvider =
             entries.firstOrNull { it.id == id } ?: LOCAL
+    }
+}
+
+enum class ReadwiseSaveLocation(val apiValue: String, val label: String) {
+    LATER("later", "Later (稍后读)"),
+    NEW("new", "Inbox (收件箱)"),
+    SHORTLIST("shortlist", "Shortlist (精选)"),
+    ARCHIVE("archive", "Archive (归档)");
+
+    companion object {
+        fun fromApiValue(v: String?): ReadwiseSaveLocation =
+            entries.firstOrNull { it.apiValue == v } ?: LATER
     }
 }
 
@@ -150,6 +163,9 @@ data class ReaderPreferences(
     val markReadOnScroll: Boolean = false,
     val syncChangedContent: Boolean = true,
     val useMinifluxFetchContent: Boolean = true,
+    val autoSaveStarToReadwise: Boolean = true,
+    val readwiseSaveLocation: ReadwiseSaveLocation = ReadwiseSaveLocation.LATER,
+    val archiveReadwiseOnMarkRead: Boolean = false,
     val swipeRightAction: SwipeAction = SwipeAction.TOGGLE_READ,
     val swipeLeftAction: SwipeAction = SwipeAction.TOGGLE_STAR,
     val syncIntervalMinutes: Int = 30

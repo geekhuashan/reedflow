@@ -3,6 +3,7 @@ package app.huashan.reedflow.data
 import android.content.Context
 import app.huashan.reedflow.model.ArticleSortOrder
 import app.huashan.reedflow.model.ReaderPreferences
+import app.huashan.reedflow.model.ReadwiseSaveLocation
 import app.huashan.reedflow.model.SwipeAction
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.ReaderFontChoice
@@ -61,6 +62,9 @@ class PreferencesStore(context: Context) {
             markReadOnScroll = prefs.getBoolean("mark_read_on_scroll", false),
             syncChangedContent = prefs.getBoolean("sync_changed_content", true),
             useMinifluxFetchContent = prefs.getBoolean("use_miniflux_fetch_content", true),
+            autoSaveStarToReadwise = prefs.getBoolean("auto_save_star_to_readwise", true),
+            readwiseSaveLocation = ReadwiseSaveLocation.fromApiValue(prefs.getString("readwise_save_location", ReadwiseSaveLocation.LATER.apiValue)),
+            archiveReadwiseOnMarkRead = prefs.getBoolean("archive_readwise_on_mark_read", false),
             swipeRightAction = SwipeAction.fromId(prefs.getString("swipe_right", SwipeAction.TOGGLE_READ.id)),
             swipeLeftAction = SwipeAction.fromId(prefs.getString("swipe_left", SwipeAction.TOGGLE_STAR.id)),
             syncIntervalMinutes = prefs.getInt("sync_interval_min", 30)
@@ -90,6 +94,9 @@ class PreferencesStore(context: Context) {
             .putBoolean("mark_read_on_scroll", next.markReadOnScroll)
             .putBoolean("sync_changed_content", next.syncChangedContent)
             .putBoolean("use_miniflux_fetch_content", next.useMinifluxFetchContent)
+            .putBoolean("auto_save_star_to_readwise", next.autoSaveStarToReadwise)
+            .putString("readwise_save_location", next.readwiseSaveLocation.apiValue)
+            .putBoolean("archive_readwise_on_mark_read", next.archiveReadwiseOnMarkRead)
             .putString("swipe_right", next.swipeRightAction.id)
             .putString("swipe_left", next.swipeLeftAction.id)
             .putInt("sync_interval_min", next.syncIntervalMinutes)

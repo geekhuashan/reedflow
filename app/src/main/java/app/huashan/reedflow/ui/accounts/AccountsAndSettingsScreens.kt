@@ -72,6 +72,7 @@ import app.huashan.reedflow.model.ArticleSortOrder
 import app.huashan.reedflow.model.DiscoveredFeedCandidate
 import app.huashan.reedflow.model.MinifluxAuthMode
 import app.huashan.reedflow.model.ReaderPreferences
+import app.huashan.reedflow.model.ReadwiseSaveLocation
 import app.huashan.reedflow.model.SwipeAction
 import app.huashan.reedflow.model.SyncAccount
 import app.huashan.reedflow.sync.GithubReleaseUpdate
@@ -124,6 +125,7 @@ fun SettingsAndSyncScreen(
     isSyncing: Boolean,
     selfUpdateEnabled: Boolean,
     hasGithubUpdateToken: Boolean,
+    hasReadwiseToken: Boolean,
     selfUpdateStatus: SelfUpdateStatus,
     onBack: () -> Unit,
     onRefreshNow: () -> Unit,
@@ -138,12 +140,14 @@ fun SettingsAndSyncScreen(
     onClearCaches: () -> Unit,
     onOpenPrivacyAndLicenses: () -> Unit,
     onSaveGithubToken: (String) -> Unit,
+    onSaveStandaloneReadwiseToken: (String) -> Unit,
     onCheckSelfUpdate: () -> Unit,
     onDownloadUpdate: (GithubReleaseUpdate) -> Unit,
     onInstallDownloadedApk: (File) -> Unit
 ) {
     var subPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var showTokenDialog by remember { mutableStateOf(false) }
+    var showReadwiseTokenDialog by remember { mutableStateOf(false) }
     var accountToManage by remember { mutableStateOf<SyncAccount?>(null) }
 
     // Only intercept back when drilled into a Settings sub-page; at ROOT, ReedFlowRootApp's
@@ -331,7 +335,11 @@ fun SettingsAndSyncScreen(
                             )
                         } else {
                             cloudAccounts.forEach { acct ->
-                                val displayTitle = if (acct.provider == AccountProvider.MINIFLUX) "Reader" else acct.provider.displayName
+                                val displayTitle = when (acct.provider) {
+                                    AccountProvider.MINIFLUX -> "Reader"
+                                    AccountProvider.READWISE -> "Readwise"
+                                    else -> acct.provider.displayName
+                                }
                                 val displaySub = acct.username.ifBlank { acct.serverUrl }
                                 ReederAccountRow(
                                     icon = { ReederSettingsBadgeRss(tint = badgeTint) },
@@ -714,7 +722,56 @@ fun SettingsAndSyncScreen(
                     }
 
                     SettingsSubPage.SERVICES -> {
+                        val hasReadwiseAccount = accounts.any { it.provider == AccountProvider.READWISE && it.isEnabled }
                         SubPageContainer(title = "Services") {
+                            Text("READWISE READER (API V3)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            SettingValueRow(
+                                title = "Readwise Access Token",
+                                valueLabel = when {
+                                    hasReadwiseAccount -> "Synced Account Active ›"
+                                    hasReadwiseToken -> "Token Configured (Keystore) ›"
+                                    else -> "Set Token ›"
+                                },
+                                onClick = { showReadwiseTokenDialog = true }
+                            )
+                            SettingValueRow(
+                                title = "Sync Readwise Articles as Account",
+                                valueLabel = if (hasReadwiseAccount) "Connected in Accounts Hub ›" else "Add Account ›",
+                                onClick = onOpenAddAccounts
+                            )
+                            MonochromeToggleRow(
+                                title = "Star 自动保存到 Readwise (Auto-Save Starred)",
+                                subtitle = "在 Miniflux / RSS 给文章标星（★）时自动推送全文到 Readwise Reader",
+                                checked = preferences.autoSaveStarToReadwise,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(autoSaveStarToReadwise = v) } }
+                            )
+                            SettingValueRow(
+                                title = "Star 保存目标队列 (Save Location)",
+                                valueLabel = "${preferences.readwiseSaveLocation.label} ›",
+                                onClick = {
+                                    val choices = listOf(
+                                        ReadwiseSaveLocation.LATER,
+                                        ReadwiseSaveLocation.NEW,
+                                        ReadwiseSaveLocation.SHORTLIST
+                                    )
+                                    val idx = choices.indexOf(preferences.readwiseSaveLocation).coerceAtLeast(0)
+                                    val next = choices[(idx + 1) % choices.size]
+                                    onUpdatePreference { it.copy(readwiseSaveLocation = next) }
+                                }
+                            )
+                            MonochromeToggleRow(
+                                title = "Readwise 账号内读完同时归档",
+                                subtitle = "开启后在 Readwise 账号内标为已读会将文档移入 Archive（默认仅标 seen）",
+                                checked = preferences.archiveReadwiseOnMarkRead,
+                                onCheckedChange = { v -> onUpdatePreference { it.copy(archiveReadwiseOnMarkRead = v) } }
+                            )
+
+                            Spacer(modifier = Modifier.height(18.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(16.dp))
+
                             Text("OPML 2.0 PORTABILITY", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
                             Spacer(modifier = Modifier.height(10.dp))
                             SettingValueRow(
@@ -771,6 +828,62 @@ fun SettingsAndSyncScreen(
                     TextButton(onClick = { accountToManage = null }) {
                         Text("Done", color = palette.primaryInk)
                     }
+                }
+            }
+        )
+    }
+
+    if (showReadwiseTokenDialog) {
+        var rwTokenInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showReadwiseTokenDialog = false },
+            containerColor = palette.readerBg,
+            title = { Text("Readwise Access Token", color = palette.primaryInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Copy your Access Token from readwise.io/access_token. Stored in Android Keystore for auto-saving starred articles (★) to Readwise Reader.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedInk
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            MonochromeInputBox(
+                                value = rwTokenInput,
+                                placeholder = "Paste Readwise Access Token",
+                                onValueChange = { rwTokenInput = it }
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        CapsuleActionButton("Paste", primary = false) {
+                            val sysClip = context.getSystemService(ClipboardManager::class.java)
+                            val pasted = sysClip?.primaryClip?.getItemAt(0)
+                                ?.coerceToText(context)?.toString()?.trim()
+                            if (!pasted.isNullOrEmpty()) rwTokenInput = pasted
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                if (hasReadwiseToken) {
+                    TextButton(onClick = {
+                        onSaveStandaloneReadwiseToken("")
+                        showReadwiseTokenDialog = false
+                    }) {
+                        Text("Clear", color = palette.mutedInk)
+                    }
+                } else {
+                    TextButton(onClick = { showReadwiseTokenDialog = false }) {
+                        Text("Cancel", color = palette.secondaryInk)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (rwTokenInput.isNotBlank()) onSaveStandaloneReadwiseToken(rwTokenInput)
+                    showReadwiseTokenDialog = false
+                }) {
+                    Text("Verify & Save", color = palette.primaryInk)
                 }
             }
         )
@@ -972,6 +1085,7 @@ fun AddAndAccountsScreen(
     onClearDiscovered: () -> Unit,
     onSubscribe: (DiscoveredFeedCandidate, String) -> Unit,
     onOpenConnectMiniflux: (Long?) -> Unit,
+    onConnectReadwise: (String, () -> Unit) -> Unit,
     onConnectFeedbin: (String, String, () -> Unit) -> Unit,
     onConnectInoreader: (String, () -> Unit) -> Unit,
     onImportOpmlText: (String) -> Unit,
@@ -1220,6 +1334,18 @@ fun AddAndAccountsScreen(
                 onClick = { onOpenConnectMiniflux(null) }
             )
 
+            val readwiseAcct = accounts.firstOrNull { it.provider == AccountProvider.READWISE }
+            AccountProviderRow(
+                title = "Readwise Reader",
+                subtitle = if (readwiseAcct != null) {
+                    "Inbox / Later / Shortlist / Feed · Star (★) Auto-Save Ready"
+                } else {
+                    "Sync Readwise Reader queues & auto-save starred (★) articles"
+                },
+                badgeText = if (readwiseAcct != null) "Synced ›" else "Connect ›",
+                onClick = { activeCloudDialog = AccountProvider.READWISE }
+            )
+
             val feedbinAcct = accounts.firstOrNull { it.provider == AccountProvider.FEEDBIN }
             AccountProviderRow(
                 title = "Feedbin",
@@ -1317,6 +1443,9 @@ fun AddAndAccountsScreen(
             provider = dialogProvider,
             isConnecting = isConnectingAccount,
             onDismiss = { activeCloudDialog = null },
+            onConnectReadwise = { token ->
+                onConnectReadwise(token) { activeCloudDialog = null }
+            },
             onConnectFeedbin = { email, cred ->
                 onConnectFeedbin(email, cred) { activeCloudDialog = null }
             },
@@ -1820,10 +1949,12 @@ private fun CloudAccountDialog(
     provider: AccountProvider,
     isConnecting: Boolean,
     onDismiss: () -> Unit,
+    onConnectReadwise: (String) -> Unit,
     onConnectFeedbin: (String, String) -> Unit,
     onConnectInoreader: (String) -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
+    val context = LocalContext.current
     var field1 by remember { mutableStateOf("") }
     var field2 by remember { mutableStateOf("") }
 
@@ -1832,35 +1963,65 @@ private fun CloudAccountDialog(
         containerColor = palette.readerBg,
         title = {
             Text(
-                text = if (provider == AccountProvider.FEEDBIN) "Connect Feedbin" else "Connect Inoreader",
+                text = when (provider) {
+                    AccountProvider.READWISE -> "Connect Readwise Reader"
+                    AccountProvider.FEEDBIN -> "Connect Feedbin"
+                    else -> "Connect Inoreader"
+                },
                 color = palette.primaryInk
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (provider == AccountProvider.FEEDBIN) {
-                    MonochromeInputBox(
-                        value = field1,
-                        placeholder = "Feedbin Email",
-                        keyboardType = KeyboardType.Email,
-                        onValueChange = { field1 = it }
-                    )
-                    MonochromeInputBox(
-                        value = field2,
-                        placeholder = "Feedbin Password",
-                        onValueChange = { field2 = it }
-                    )
-                } else {
-                    Text(
-                        text = "Enter your Inoreader OAuth 2.0 Personal Access / Bearer Token (encrypted via Android Keystore):",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.mutedInk
-                    )
-                    MonochromeInputBox(
-                        value = field1,
-                        placeholder = "Inoreader Access Token",
-                        onValueChange = { field1 = it }
-                    )
+                when (provider) {
+                    AccountProvider.FEEDBIN -> {
+                        MonochromeInputBox(
+                            value = field1,
+                            placeholder = "Feedbin Email",
+                            keyboardType = KeyboardType.Email,
+                            onValueChange = { field1 = it }
+                        )
+                        MonochromeInputBox(
+                            value = field2,
+                            placeholder = "Feedbin Password",
+                            onValueChange = { field2 = it }
+                        )
+                    }
+                    AccountProvider.READWISE -> {
+                        Text(
+                            text = "Paste your Readwise Access Token from readwise.io/access_token. Syncs Inbox / Later / Shortlist / Feed & auto-saves starred (★) articles:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.mutedInk
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                MonochromeInputBox(
+                                    value = field1,
+                                    placeholder = "Readwise Access Token",
+                                    onValueChange = { field1 = it }
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CapsuleActionButton("Paste", primary = false) {
+                                val sysClip = context.getSystemService(ClipboardManager::class.java)
+                                val pasted = sysClip?.primaryClip?.getItemAt(0)
+                                    ?.coerceToText(context)?.toString()?.trim()
+                                if (!pasted.isNullOrEmpty()) field1 = pasted
+                            }
+                        }
+                    }
+                    else -> {
+                        Text(
+                            text = "Enter your Inoreader OAuth 2.0 Personal Access / Bearer Token (encrypted via Android Keystore):",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.mutedInk
+                        )
+                        MonochromeInputBox(
+                            value = field1,
+                            placeholder = "Inoreader Access Token",
+                            onValueChange = { field1 = it }
+                        )
+                    }
                 }
             }
         },
@@ -1873,14 +2034,14 @@ private fun CloudAccountDialog(
             TextButton(
                 enabled = !isConnecting,
                 onClick = {
-                    if (provider == AccountProvider.FEEDBIN) {
-                        onConnectFeedbin(field1, field2)
-                    } else {
-                        onConnectInoreader(field1)
+                    when (provider) {
+                        AccountProvider.FEEDBIN -> onConnectFeedbin(field1, field2)
+                        AccountProvider.READWISE -> onConnectReadwise(field1)
+                        else -> onConnectInoreader(field1)
                     }
                 }
             ) {
-                Text(if (isConnecting) "Verifying…" else "Connect", color = palette.primaryInk)
+                Text(if (isConnecting) "Verifying…" else "Connect & Sync", color = palette.primaryInk)
             }
         }
     )

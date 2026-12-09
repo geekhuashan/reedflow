@@ -43,6 +43,7 @@ class CloudAndLocalSyncCoordinator(
     iconCacheDir: File? = null
 ) {
     val minifluxClient = MinifluxSyncClient(httpClient, iconCacheDir)
+    val readwiseClient = ReadwiseSyncClient(httpClient)
 
     suspend fun syncAllEnabledAccounts(): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
@@ -61,6 +62,13 @@ class CloudAndLocalSyncCoordinator(
                         val cred = vault.readAccountCredential(account.id).orEmpty()
                         if (cred.isNotBlank()) {
                             totalSyncedFeeds += syncMinifluxAccount(account, cred, prefs.syncChangedContent)
+                            database.updateAccountSyncTimestamp(account.id)
+                        }
+                    }
+                    AccountProvider.READWISE -> {
+                        val cred = vault.readAccountCredential(account.id).orEmpty()
+                        if (cred.isNotBlank()) {
+                            totalSyncedFeeds += syncReadwiseAccount(account, cred, prefs.syncChangedContent)
                             database.updateAccountSyncTimestamp(account.id)
                         }
                     }
@@ -194,6 +202,18 @@ class CloudAndLocalSyncCoordinator(
                 val prefs = preferencesStore.state.value
                 val account = database.getAccounts().firstOrNull { it.id == article.accountId }
 
+                if (account?.provider == AccountProvider.READWISE) {
+                    val cred = vault.readAccountCredential(account.id).orEmpty()
+                        .ifBlank { resolveReadwiseAccessToken().orEmpty() }
+                    if (cred.isNotBlank()) {
+                        val rwHtml = readwiseClient.fetchDocumentHtmlContent(cred, article.remoteId)
+                        if (!rwHtml.isNullOrBlank()) {
+                            database.saveExtractedFullText(article.id, rwHtml)
+                            return@runCatching rwHtml
+                        }
+                    }
+                }
+
                 if (account?.provider == AccountProvider.MINIFLUX && prefs.useMinifluxFetchContent) {
                     val cred = vault.readAccountCredential(account.id).orEmpty()
                     if (cred.isNotBlank()) {
@@ -303,6 +323,60 @@ class CloudAndLocalSyncCoordinator(
         }
     }
 
+    suspend fun verifyAndConnectReadwise(
+        accessToken: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanToken = accessToken.trim()
+            readwiseClient.verifyToken(cleanToken)
+            val accountId = database.upsertAccount(
+                provider = AccountProvider.READWISE,
+                title = "Readwise Reader",
+                serverUrl = ReadwiseSyncClient.API_BASE,
+                username = "Reader Queue",
+                authMode = MinifluxAuthMode.API_TOKEN
+            )
+            vault.saveAccountCredential(accountId, cleanToken)
+            val acct = database.getAccounts().first { it.id == accountId }
+            val count = syncReadwiseAccount(
+                account = acct.copy(lastSyncedEpochMs = 0L),
+                accessToken = cleanToken,
+                syncChangedContent = preferencesStore.state.value.syncChangedContent
+            )
+            database.updateAccountSyncTimestamp(accountId)
+            count
+        }
+    }
+
+    fun resolveReadwiseAccessToken(): String? {
+        val rwAcct = database.getAccounts().firstOrNull {
+            it.provider == AccountProvider.READWISE && it.isEnabled
+        }
+        if (rwAcct != null) {
+            val acctToken = vault.readAccountCredential(rwAcct.id)?.trim()
+            if (!acctToken.isNullOrEmpty()) return acctToken
+        }
+        return vault.readNamedSecret(ReadwiseSyncClient.STANDALONE_READWISE_VAULT_SLOT)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun autoSaveStarredArticleToReadwise(article: ArticleItem): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val prefs = preferencesStore.state.value
+                if (!prefs.autoSaveStarToReadwise) return@runCatching false
+                val sourceAccount = database.getAccounts().firstOrNull { it.id == article.accountId }
+                if (sourceAccount?.provider == AccountProvider.READWISE) return@runCatching false
+                val token = resolveReadwiseAccessToken() ?: return@runCatching false
+                readwiseClient.saveArticleToReader(
+                    rawToken = token,
+                    article = article,
+                    targetLocation = prefs.readwiseSaveLocation
+                )
+                true
+            }
+        }
+
     suspend fun flushAccountPendingQueue(accountId: Long) = withContext(Dispatchers.IO) {
         val account = database.getAccounts().firstOrNull { it.id == accountId } ?: return@withContext
         val cred = vault.readAccountCredential(accountId).orEmpty()
@@ -327,6 +401,14 @@ class CloudAndLocalSyncCoordinator(
             }
             AccountProvider.INOREADER -> {
                 val done = pushInoreaderPending(account, cred, pending)
+                database.deletePendingActions(done)
+            }
+            AccountProvider.READWISE -> {
+                val done = readwiseClient.pushPendingActions(
+                    rawToken = cred,
+                    actions = pending,
+                    archiveOnMarkRead = preferencesStore.state.value.archiveReadwiseOnMarkRead
+                )
                 database.deletePendingActions(done)
             }
             AccountProvider.LOCAL -> Unit
@@ -765,6 +847,69 @@ class CloudAndLocalSyncCoordinator(
             if (ok) done += act.id
         }
         return done
+    }
+
+    private fun syncReadwiseAccount(
+        account: SyncAccount,
+        accessToken: String,
+        syncChangedContent: Boolean
+    ): Int {
+        val pending = database.getPendingActions(account.id)
+        if (pending.isNotEmpty()) {
+            val done = readwiseClient.pushPendingActions(
+                rawToken = accessToken,
+                actions = pending,
+                archiveOnMarkRead = preferencesStore.state.value.archiveReadwiseOnMarkRead
+            )
+            database.deletePendingActions(done)
+        }
+
+        val existingAccountFeeds = database.getFeedsWithUnreadCounts().filter { it.accountId == account.id }
+        val effectiveUpdatedAfter = if (existingAccountFeeds.isEmpty()) 0L else account.lastSyncedEpochMs
+        val docs = readwiseClient.fetchDocuments(
+            rawToken = accessToken,
+            updatedAfterEpochMs = effectiveUpdatedAfter
+        )
+
+        val feedIdByKey = existingAccountFeeds.associate { it.remoteId to it.id }.toMutableMap()
+        val incoming = mutableListOf<ReedFlowDatabase.IncomingEntryRecord>()
+
+        for (doc in docs) {
+            val localFeedId = feedIdByKey.getOrPut(doc.feedRemoteKey) {
+                database.upsertFeed(
+                    accountId = account.id,
+                    remoteId = doc.feedRemoteKey,
+                    folderTitle = doc.folderTitle,
+                    title = doc.feedTitle,
+                    feedUrl = doc.url,
+                    siteUrl = doc.url,
+                    iconUrl = MinifluxSyncClient.deriveOriginFaviconUrl(doc.url)
+                )
+            }
+            val bodyHtml = doc.htmlContent?.takeIf { it.isNotBlank() }
+                ?: "<!--rw-summary--><p>${doc.summary.ifBlank { doc.title }}</p>"
+
+            incoming += ReedFlowDatabase.IncomingEntryRecord(
+                remoteId = doc.id,
+                feedId = localFeedId,
+                title = doc.title,
+                author = doc.author,
+                articleUrl = doc.url,
+                summary = doc.summary,
+                contentHtml = bodyHtml,
+                thumbnailUrl = doc.imageUrl,
+                publishedEpochMs = doc.publishedEpochMs,
+                changedAt = doc.updatedAt,
+                isUnread = doc.isUnread,
+                isStarred = doc.isStarred,
+                authoritativeStatusFromServer = true
+            )
+        }
+
+        if (incoming.isNotEmpty()) {
+            database.upsertEntriesBatch(account.id, incoming, syncChangedContent)
+        }
+        return feedIdByKey.size
     }
 
     private fun fetchUrlText(url: String): String {

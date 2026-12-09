@@ -218,6 +218,7 @@ class FeedFilterTest {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.7", "v0.1-beta.8"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.8", "v0.1-beta.9"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.9", "v0.1-beta.10"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.10", "v0.1-beta.11"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -473,5 +474,52 @@ class FeedFilterTest {
             sortOrder = ArticleSortOrder.OLDEST_FIRST
         )
         assertEquals(listOf(1L, 2L, 3L), oldestFirst.map { it.id })
+    }
+
+    @Test
+    fun `readwise document parser maps queues, filters child highlights, and detects unread state`() {
+        val articleJson = JSONObject(
+            """
+            {
+              "id": "01hxyz98765",
+              "url": "https://read.readwise.io/read/01hxyz98765",
+              "source_url": "https://dwarkesh.com/p/scaling",
+              "title": "Scaling Laws &amp; Agency",
+              "author": "Dwarkesh Patel",
+              "site_name": "Dwarkesh Podcast",
+              "category": "article",
+              "location": "later",
+              "summary": "Deep dive into scaling.",
+              "image_url": "https://cdn.dwarkesh.com/cover.jpg",
+              "published_date": "2026-11-29",
+              "updated_at": "2026-11-30T08:00:00Z",
+              "first_opened_at": null,
+              "parent_id": null,
+              "reading_progress": 0.0
+            }
+            """.trimIndent()
+        )
+        val parsed = app.huashan.reedflow.sync.ReadwiseSyncClient.parseDocumentJson(articleJson)
+        assertNotNull(parsed)
+        assertEquals("01hxyz98765", parsed!!.id)
+        assertEquals("https://dwarkesh.com/p/scaling", parsed.url)
+        assertEquals("Scaling Laws & Agency", parsed.title)
+        assertEquals("Later", parsed.folderTitle)
+        assertEquals("Dwarkesh Podcast", parsed.feedTitle)
+        assertEquals("https://cdn.dwarkesh.com/cover.jpg", parsed.imageUrl)
+        assertTrue(parsed.isUnread)
+
+        // Highlight child record (`parent_id` non-null) must be skipped
+        val highlightChildJson = JSONObject(
+            """
+            {
+              "id": "hl_001",
+              "category": "highlight",
+              "parent_id": "01hxyz98765",
+              "content": "Highlighted quote"
+            }
+            """.trimIndent()
+        )
+        assertEquals(null, app.huashan.reedflow.sync.ReadwiseSyncClient.parseDocumentJson(highlightChildJson))
     }
 }

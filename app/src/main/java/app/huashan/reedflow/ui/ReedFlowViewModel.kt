@@ -29,6 +29,7 @@ import app.huashan.reedflow.sync.CloudAndLocalSyncCoordinator
 import app.huashan.reedflow.sync.GithubReleaseUpdate
 import app.huashan.reedflow.sync.MinifluxSyncClient
 import app.huashan.reedflow.sync.PeriodicFeedSyncWorker
+import app.huashan.reedflow.sync.ReadwiseSyncClient
 import app.huashan.reedflow.sync.SelfUpdateStatus
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.BuiltInWenKaiFontFamily
@@ -104,6 +105,7 @@ data class ReedFlowUiState(
     val cacheSizeLabel: String = "0.0 MB",
     val selfUpdateEnabled: Boolean = BuildConfig.ENABLE_SELF_UPDATE,
     val hasGithubUpdateToken: Boolean = false,
+    val hasReadwiseToken: Boolean = false,
     val selfUpdateStatus: SelfUpdateStatus = SelfUpdateStatus.Idle
 )
 
@@ -273,11 +275,15 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         val isSearchActive: Boolean = false,
         val statusMessage: String? = null,
         val hasGithubToken: Boolean = false,
+        val hasStandaloneReadwiseToken: Boolean = false,
         val selfUpdateStatus: SelfUpdateStatus = SelfUpdateStatus.Idle
     )
 
     private val transient = MutableStateFlow(
-        TransientState(hasGithubToken = vault.hasNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT))
+        TransientState(
+            hasGithubToken = vault.hasNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT),
+            hasStandaloneReadwiseToken = vault.hasNamedSecret(ReadwiseSyncClient.STANDALONE_READWISE_VAULT_SLOT)
+        )
     )
 
     val uiState: StateFlow<ReedFlowUiState> = combine(
@@ -309,6 +315,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     "Reader"
                 }
+                AccountProvider.READWISE -> "Readwise"
                 AccountProvider.FEEDBIN -> "Feedbin"
                 AccountProvider.INOREADER -> "Inoreader"
                 AccountProvider.LOCAL -> "On My Device"
@@ -396,6 +403,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             cacheSizeLabel = cacheMb,
             selfUpdateEnabled = BuildConfig.ENABLE_SELF_UPDATE,
             hasGithubUpdateToken = tr.hasGithubToken,
+            hasReadwiseToken = tr.hasStandaloneReadwiseToken || accounts.any { it.provider == AccountProvider.READWISE && it.isEnabled },
             selfUpdateStatus = tr.selfUpdateStatus
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReedFlowUiState())
@@ -508,7 +516,9 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 sessionReadArticleIds = if (shouldMarkRead) cur.sessionReadArticleIds + article.id else cur.sessionReadArticleIds
             )
         }
-        if (preferencesStore.state.value.autoFullTextEnabled && article.fullContentHtml.isNullOrBlank()) {
+        val needsReadwiseBody = article.fullContentHtml.isNullOrBlank() &&
+            article.contentHtml.startsWith("<!--rw-summary-->")
+        if ((preferencesStore.state.value.autoFullTextEnabled && article.fullContentHtml.isNullOrBlank()) || needsReadwiseBody) {
             toggleFullText(article)
         }
     }
@@ -624,8 +634,24 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleArticleStar(article: ArticleItem) {
-        database.setArticleStarred(article, starred = !article.isStarred)
+        val nextStarred = !article.isStarred
+        database.setArticleStarred(article, starred = nextStarred)
         flushPendingAsync(article.accountId)
+        if (nextStarred) {
+            viewModelScope.launch {
+                val res = syncCoordinator.autoSaveStarredArticleToReadwise(article)
+                res.fold(
+                    onSuccess = { saved ->
+                        if (saved) {
+                            transient.update { it.copy(statusMessage = "★ Saved to Readwise Reader") }
+                        }
+                    },
+                    onFailure = { err ->
+                        transient.update { it.copy(statusMessage = "Readwise save error: ${err.message}") }
+                    }
+                )
+            }
+        }
     }
 
     fun handleSwipe(article: ArticleItem, action: SwipeAction) {
@@ -851,6 +877,69 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                     )
                 )
             }
+        }
+    }
+
+    fun connectReadwise(accessToken: String, onSuccessClose: () -> Unit) {
+        if (accessToken.isBlank()) {
+            transient.update { it.copy(statusMessage = "Please paste your Readwise Access Token") }
+            return
+        }
+        viewModelScope.launch {
+            transient.update { it.copy(isConnectingAccount = true, statusMessage = null) }
+            val res = syncCoordinator.verifyAndConnectReadwise(accessToken)
+            val rwAcctId = if (res.isSuccess) {
+                database.getAccounts().lastOrNull { it.provider == AccountProvider.READWISE }?.id
+            } else {
+                null
+            }
+            transient.update {
+                it.copy(
+                    isConnectingAccount = false,
+                    activeAccountId = rwAcctId ?: it.activeAccountId,
+                    route = if (res.isSuccess) ReedFlowRoute.Subscriptions else it.route,
+                    statusMessage = res.fold(
+                        onSuccess = { count ->
+                            onSuccessClose()
+                            "Readwise Reader connected ($count sources synced)"
+                        },
+                        onFailure = { err -> "Readwise error: ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun saveStandaloneReadwiseToken(rawToken: String) {
+        val clean = rawToken.trim()
+        if (clean.isEmpty()) {
+            vault.saveNamedSecret(ReadwiseSyncClient.STANDALONE_READWISE_VAULT_SLOT, "")
+            transient.update {
+                it.copy(
+                    hasStandaloneReadwiseToken = false,
+                    statusMessage = "Cleared standalone Readwise token"
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val verified = withContext(Dispatchers.IO) {
+                runCatching { syncCoordinator.readwiseClient.verifyToken(clean) }
+            }
+            verified.fold(
+                onSuccess = {
+                    vault.saveNamedSecret(ReadwiseSyncClient.STANDALONE_READWISE_VAULT_SLOT, clean)
+                    transient.update {
+                        it.copy(
+                            hasStandaloneReadwiseToken = true,
+                            statusMessage = "Readwise token verified & saved"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    transient.update { it.copy(statusMessage = "Readwise token error: ${err.message}") }
+                }
+            )
         }
     }
 
