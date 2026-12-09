@@ -368,9 +368,10 @@ class CloudAndLocalSyncCoordinator(
                 val sourceAccount = database.getAccounts().firstOrNull { it.id == article.accountId }
                 if (sourceAccount?.provider == AccountProvider.READWISE) return@runCatching false
                 val token = resolveReadwiseAccessToken() ?: return@runCatching false
+                val fullArticle = database.getArticleWithBody(article.id) ?: article
                 readwiseClient.saveArticleToReader(
                     rawToken = token,
-                    article = article,
+                    article = fullArticle,
                     targetLocation = prefs.readwiseSaveLocation
                 )
                 true

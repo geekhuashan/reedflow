@@ -126,6 +126,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val IosCubicEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+private val TIMELINE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val TIMELINE_DATE_HEADER_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.US)
 
 private fun ReedFlowRoute.isModalSheet(): Boolean =
     this == ReedFlowRoute.SettingsAndSync ||
@@ -189,8 +191,10 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
     var retainedReaderArticle by remember { mutableStateOf<ArticleItem?>(null) }
     if (effectiveReadingRoute is ReedFlowRoute.Reader) {
         retainedReaderRoute = effectiveReadingRoute
-        state.articles.firstOrNull { it.id == effectiveReadingRoute.articleId }?.let {
-            retainedReaderArticle = it
+        val hydrated = state.hydratedReaderArticles[effectiveReadingRoute.articleId]
+            ?: state.articles.firstOrNull { it.id == effectiveReadingRoute.articleId }
+        if (hydrated != null) {
+            retainedReaderArticle = hydrated
         }
     }
 
@@ -514,9 +518,16 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
 
             // ---- Layer 2: Article Reader (Push +100% -> 0%) ----
             val activeReaderRoute = retainedReaderRoute
-            val liveOrRetainedArticle = remember(state.articles, activeReaderRoute, retainedReaderArticle) {
+            val liveOrRetainedArticle = remember(
+                state.hydratedReaderArticles,
+                state.articles,
+                activeReaderRoute,
+                retainedReaderArticle
+            ) {
                 activeReaderRoute?.let { r ->
-                    state.articles.firstOrNull { it.id == r.articleId }
+                    state.hydratedReaderArticles[r.articleId]
+                        ?: retainedReaderArticle?.takeIf { it.id == r.articleId && it.contentHtml.length > 20 }
+                        ?: state.articles.firstOrNull { it.id == r.articleId }
                 } ?: retainedReaderArticle
             }
             if (activeReaderRoute != null && liveOrRetainedArticle != null) {
@@ -538,8 +549,20 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     )
                 }
                 val idx = scopeArticles.indexOfFirst { it.id == liveOrRetainedArticle.id }
-                val previousArticle = if (idx > 0) scopeArticles.getOrNull(idx - 1) else null
-                val nextArticle = if (idx >= 0) scopeArticles.getOrNull(idx + 1) else null
+                val previousArticle = if (idx > 0) {
+                    scopeArticles.getOrNull(idx - 1)?.let { prev ->
+                        state.hydratedReaderArticles[prev.id] ?: prev
+                    }
+                } else {
+                    null
+                }
+                val nextArticle = if (idx >= 0) {
+                    scopeArticles.getOrNull(idx + 1)?.let { nxt ->
+                        state.hydratedReaderArticles[nxt.id] ?: nxt
+                    }
+                } else {
+                    null
+                }
 
                 Box(
                     modifier = Modifier
@@ -1526,7 +1549,6 @@ private fun DateGroupedTimelineScreen(
     val isOldestFirst = state.preferences.articleSortOrder == ArticleSortOrder.OLDEST_FIRST
     val groupedByDate = remember(visibleArticles, isOldestFirst) {
         val zone = ZoneId.systemDefault()
-        val headerFmt = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.US)
         val grouped = visibleArticles.groupBy { item ->
             Instant.ofEpochMilli(item.publishedEpochMs)
                 .atZone(zone)
@@ -1538,7 +1560,7 @@ private fun DateGroupedTimelineScreen(
             grouped.sortedByDescending { it.key }
         }
         orderedEntries.map { (date, list) ->
-            date.format(headerFmt).uppercase(Locale.US) to list
+            date.format(TIMELINE_DATE_HEADER_FORMATTER).uppercase(Locale.US) to list
         }
     }
 
@@ -1818,7 +1840,7 @@ private fun DateGroupedTimelineScreen(
                 bottom = if (state.preferences.markReadOnScroll) 360.dp else 24.dp
             )
         ) {
-            item(key = "timeline-title") {
+            item(key = "timeline-title", contentType = "timeline-title") {
                 Column(
                     modifier = Modifier.padding(
                         start = textAxisStart,
@@ -1862,7 +1884,7 @@ private fun DateGroupedTimelineScreen(
                 }
             } else {
                 groupedByDate.forEachIndexed { groupIdx, (dateHeader, itemsInDate) ->
-                    item(key = "date-$dateHeader") {
+                    item(key = "date-$dateHeader", contentType = "date-header") {
                         Spacer(modifier = Modifier.height(if (groupIdx == 0) 6.dp else 24.dp))
                         Text(
                             text = dateHeader,
@@ -1880,34 +1902,30 @@ private fun DateGroupedTimelineScreen(
                         )
                     }
 
-                    items(itemsInDate, key = { "art-${it.id}" }) { article ->
-                        Box(
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(180),
-                                placementSpec = spring(dampingRatio = 1f, stiffness = 460f),
-                                fadeOutSpec = tween(140)
-                            )
-                        ) {
-                            SwipeableTimelineRow(
-                                rightSwipeAction = state.preferences.swipeRightAction,
-                                leftSwipeAction = state.preferences.swipeLeftAction,
-                                isUnread = article.isUnread,
-                                isStarred = article.isStarred,
-                                rowBackground = palette.timelineBg,
-                                onTriggerAction = { action ->
-                                    if (action == state.preferences.swipeRightAction) {
-                                        onSwipeRight(article)
-                                    } else {
-                                        onSwipeLeft(article)
-                                    }
+                    items(
+                        items = itemsInDate,
+                        key = { "art-${it.id}" },
+                        contentType = { "article-row" }
+                    ) { article ->
+                        SwipeableTimelineRow(
+                            rightSwipeAction = state.preferences.swipeRightAction,
+                            leftSwipeAction = state.preferences.swipeLeftAction,
+                            isUnread = article.isUnread,
+                            isStarred = article.isStarred,
+                            rowBackground = palette.timelineBg,
+                            onTriggerAction = { action ->
+                                if (action == state.preferences.swipeRightAction) {
+                                    onSwipeRight(article)
+                                } else {
+                                    onSwipeLeft(article)
                                 }
-                            ) {
-                                TimelineArticleRowContent(
-                                    article = article,
-                                    bitmapLoader = bitmapLoader,
-                                    onClick = { onOpenArticle(article) }
-                                )
                             }
+                        ) {
+                            TimelineArticleRowContent(
+                                article = article,
+                                bitmapLoader = bitmapLoader,
+                                onClick = { onOpenArticle(article) }
+                            )
                         }
                     }
                 }
@@ -1924,10 +1942,9 @@ private fun TimelineArticleRowContent(
 ) {
     val palette = LocalReedFlowPalette.current
     val timeLabel = remember(article.publishedEpochMs) {
-        val fmt = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
         Instant.ofEpochMilli(article.publishedEpochMs)
             .atZone(ZoneId.systemDefault())
-            .format(fmt)
+            .format(TIMELINE_TIME_FORMATTER)
     }
 
     Row(

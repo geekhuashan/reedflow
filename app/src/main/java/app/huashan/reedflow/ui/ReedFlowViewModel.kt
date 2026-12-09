@@ -4,6 +4,8 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -43,20 +45,33 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 sealed interface ReedFlowRoute {
     data object AccountsHub : ReedFlowRoute
@@ -92,6 +107,7 @@ data class ReedFlowUiState(
     val expandedFolders: Set<String> = emptySet(),
     val sessionReadArticleIds: Set<Long> = emptySet(),
     val articles: List<ArticleItem> = emptyList(),
+    val hydratedReaderArticles: Map<Long, ArticleItem> = emptyMap(),
     val totalUnreadCount: Int = 0,
     val totalStarredCount: Int = 0,
     val todayCount: Int = 0,
@@ -113,93 +129,299 @@ data class ReedFlowUiState(
     val selfUpdateStatus: SelfUpdateStatus = SelfUpdateStatus.Idle
 )
 
+data class CachedLoadedImage(
+    val imageBitmap: ImageBitmap,
+    val width: Int,
+    val height: Int,
+    val byteSize: Int
+)
+
 class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
-    private val memoryCache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    private data class RawHttpOutcome(val statusCode: Int, val bytes: ByteArray?)
+
+    private val memoryCache = object : LruCache<String, CachedLoadedImage>(28 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: CachedLoadedImage): Int =
+            value.byteSize.coerceAtLeast(1024)
     }
 
-    fun peek(url: String, maxDimPx: Int): Bitmap? {
+    private val failedUrls = ConcurrentHashMap<String, Long>()
+    private val decodeSemaphore = Semaphore(4)
+
+    fun peekImage(url: String, maxDimPx: Int): CachedLoadedImage? {
         if (url.isBlank()) return null
         return memoryCache.get("$maxDimPx:$url")
     }
 
-    suspend fun load(url: String, maxDimPx: Int): Bitmap? {
-        if (url.isBlank()) return null
+    fun isKnownFailed(url: String): Boolean {
+        if (url.isBlank()) return true
+        val ts = failedUrls[url] ?: return false
+        if (System.currentTimeMillis() - ts < FAILURE_TTL_MS) {
+            return true
+        }
+        failedUrls.remove(url)
+        return false
+    }
+
+    fun resetTransientFailures() {
+        failedUrls.clear()
+    }
+
+    fun clearMemoryCache() {
+        memoryCache.evictAll()
+        failedUrls.clear()
+    }
+
+    suspend fun loadImage(
+        url: String,
+        maxDimPx: Int,
+        allowRgb565: Boolean = false
+    ): CachedLoadedImage? {
+        if (url.isBlank() || isKnownFailed(url)) return null
         val cacheKey = "$maxDimPx:$url"
         memoryCache.get(cacheKey)?.let { return it }
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes: ByteArray? = when {
-                    url.startsWith("file:") -> {
-                        val f = File(URI(url))
-                        if (f.isFile) f.readBytes() else null
-                    }
-                    url.startsWith("data:") -> {
-                        val b64 = url.substringAfter("base64,", "").trim()
-                        if (b64.isNotEmpty()) Base64.getMimeDecoder().decode(b64) else null
-                    }
-                    else -> {
-                        fetchHttpImageBytes(url)
-                    }
-                }
-                if (bytes == null || bytes.isEmpty()) return@runCatching null
-                decodeBitmapOrEmbeddedIcoFrame(bytes, maxDimPx)?.also { bmp ->
-                    memoryCache.put(cacheKey, bmp)
-                }
-            }.getOrNull()
-        }
-    }
 
-    private fun fetchHttpImageBytes(url: String): ByteArray? {
-        val acceptHeader = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-        val primaryReq = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 ReedFlow/1.0")
-            .header("Accept", acceptHeader)
-            .build()
-        httpClient.newCall(primaryReq).execute().use { resp ->
-            if (resp.isSuccessful) {
-                return resp.body?.bytes()
-            }
-            if (resp.code != 403 && resp.code != 401) {
-                return null
+        val maxBytes = if (maxDimPx <= 360) MAX_THUMBNAIL_BYTES else MAX_FULL_IMAGE_BYTES
+        val bytes: ByteArray? = withContext(Dispatchers.IO) {
+            when {
+                url.startsWith("file:") -> runCatching {
+                    val f = File(URI(url))
+                    if (f.isFile && f.length() in 1..maxBytes.toLong()) f.readBytes() else null
+                }.getOrNull()
+                url.startsWith("data:") -> runCatching {
+                    val b64 = url.substringAfter("base64,", "").trim()
+                    if (b64.isNotEmpty() && b64.length <= maxBytes * 2) {
+                        Base64.getMimeDecoder().decode(b64)
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+                else -> fetchHttpImageBytesCancellable(url, maxBytes)
             }
         }
-        // Retry with origin Referer for anti-hotlink sports/news CDNs
-        val originReferer = runCatching {
-            val u = URI(url)
-            "${u.scheme}://${u.host}/"
-        }.getOrNull() ?: return null
-        val retryReq = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 ReedFlow/1.0")
-            .header("Accept", acceptHeader)
-            .header("Referer", originReferer)
-            .build()
-        return httpClient.newCall(retryReq).execute().use { resp ->
-            if (resp.isSuccessful) resp.body?.bytes() else null
+
+        if (bytes == null || bytes.isEmpty()) {
+            // Only record negative cache if coroutine was NOT cancelled mid-scroll
+            failedUrls[url] = System.currentTimeMillis()
+            return null
         }
+
+        val decoded = withContext(Dispatchers.Default) {
+            decodeSemaphore.withPermit {
+                runCatching {
+                    decodeBitmapOrEmbeddedIcoFrame(bytes, maxDimPx, allowRgb565)?.let { bmp ->
+                        CachedLoadedImage(
+                            imageBitmap = bmp.asImageBitmap(),
+                            width = bmp.width,
+                            height = bmp.height,
+                            byteSize = bmp.allocationByteCount
+                        )
+                    }
+                }.getOrNull()
+            }
+        }
+
+        if (decoded != null) {
+            failedUrls.remove(url)
+            memoryCache.put(cacheKey, decoded)
+        } else {
+            failedUrls[url] = System.currentTimeMillis()
+        }
+        return decoded
     }
 
-    private fun decodeBitmapOrEmbeddedIcoFrame(bytes: ByteArray, maxDimPx: Int): Bitmap? {
-        decodeSampledBitmap(bytes, maxDimPx)?.let { return it }
+    private suspend fun fetchHttpImageBytesCancellable(url: String, maxBytes: Int): ByteArray? {
+        val preferredReferer = resolvePreferredReferer(url)
+        val primary = executeImageRequestCancellably(url, preferredReferer, maxBytes)
+        if (primary.bytes != null && primary.bytes.isNotEmpty()) {
+            return primary.bytes
+        }
+
+        // Retry anti-hotlink 401/403 with origin Referer (or bare request if preferred Referer was rejected)
+        if (primary.statusCode == 403 || primary.statusCode == 401) {
+            val originReferer = deriveOriginReferer(url)
+            val fallbackReferer = if (preferredReferer == null) originReferer else null
+            val retried = executeImageRequestCancellably(url, fallbackReferer, maxBytes)
+            if (retried.bytes != null && retried.bytes.isNotEmpty()) {
+                return retried.bytes
+            }
+        }
+
+        // Legacy http:// RSS image fallback -> https://
+        if (url.startsWith("http://", ignoreCase = true)) {
+            val httpsUrl = "https://" + url.substring(7)
+            val upgraded = executeImageRequestCancellably(
+                httpsUrl,
+                resolvePreferredReferer(httpsUrl),
+                maxBytes
+            )
+            if (upgraded.bytes != null && upgraded.bytes.isNotEmpty()) {
+                return upgraded.bytes
+            }
+        }
+        return null
+    }
+
+    private suspend fun executeImageRequestCancellably(
+        url: String,
+        referer: String?,
+        maxBytes: Int
+    ): RawHttpOutcome = suspendCancellableCoroutine { cont ->
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", IMAGE_USER_AGENT)
+            .header("Accept", IMAGE_ACCEPT_HEADER)
+        if (!referer.isNullOrBlank()) {
+            reqBuilder.header("Referer", referer)
+        }
+        val call = runCatching { httpClient.newCall(reqBuilder.build()) }.getOrElse {
+            if (cont.isActive) cont.resume(RawHttpOutcome(-1, null))
+            return@suspendCancellableCoroutine
+        }
+        cont.invokeOnCancellation {
+            runCatching { call.cancel() }
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resume(RawHttpOutcome(-1, null))
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    if (!cont.isActive) return
+                    if (!resp.isSuccessful) {
+                        cont.resume(RawHttpOutcome(resp.code, null))
+                        return
+                    }
+                    val body = resp.body
+                    if (body == null) {
+                        cont.resume(RawHttpOutcome(resp.code, null))
+                        return
+                    }
+                    val declaredLen = body.contentLength()
+                    if (declaredLen > maxBytes) {
+                        cont.resume(RawHttpOutcome(413, null))
+                        return
+                    }
+                    val initialCap = if (declaredLen in 1..65536) declaredLen.toInt() else 16 * 1024
+                    val out = ByteArrayOutputStream(initialCap)
+                    val buf = ByteArray(8 * 1024)
+                    var total = 0
+                    val bytes = runCatching {
+                        body.byteStream().use { input ->
+                            while (cont.isActive) {
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                total += read
+                                if (total > maxBytes) {
+                                    return@use null
+                                }
+                                out.write(buf, 0, read)
+                            }
+                            if (cont.isActive) out.toByteArray() else null
+                        }
+                    }.getOrNull()
+                    if (cont.isActive) {
+                        cont.resume(RawHttpOutcome(resp.code, bytes))
+                    }
+                }
+            }
+        })
+    }
+
+    private fun decodeBitmapOrEmbeddedIcoFrame(
+        bytes: ByteArray,
+        maxDimPx: Int,
+        allowRgb565: Boolean
+    ): Bitmap? {
+        decodeSampledBitmap(bytes, maxDimPx, allowRgb565)?.let { return it }
         val embeddedPng = extractEmbeddedPngFromIco(bytes) ?: return null
-        return decodeSampledBitmap(embeddedPng, maxDimPx)
+        return decodeSampledBitmap(embeddedPng, maxDimPx, allowRgb565 = false)
     }
 
-    private fun decodeSampledBitmap(bytes: ByteArray, maxDimPx: Int): Bitmap? {
+    private fun decodeSampledBitmap(
+        bytes: ByteArray,
+        maxDimPx: Int,
+        allowRgb565: Boolean
+    ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (bounds.outWidth / sample > maxDimPx * 2 || bounds.outHeight / sample > maxDimPx * 2) {
+        while (bounds.outWidth / (sample * 2) >= maxDimPx || bounds.outHeight / (sample * 2) >= maxDimPx) {
             sample *= 2
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (allowRgb565) {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        val maxSide = maxOf(decoded.width, decoded.height)
+        if (maxSide <= (maxDimPx * 1.35f).toInt()) {
+            return decoded
+        }
+        val ratio = maxDimPx.toFloat() / maxSide.toFloat()
+        val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+        val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+        val scaled = runCatching {
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        }.getOrDefault(decoded)
+        if (scaled !== decoded) {
+            runCatching { decoded.recycle() }
+        }
+        return scaled
     }
 
     companion object {
+        private const val FAILURE_TTL_MS = 90_000L
+        private const val MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
+        private const val MAX_FULL_IMAGE_BYTES = 12 * 1024 * 1024
+        private const val IMAGE_ACCEPT_HEADER = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+        private const val IMAGE_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        /**
+         * Maps major anti-hotlink sports & Chinese media CDNs to their required site Referer
+         * so thumbnails (such as Hupu `i1.hoopchina.com.cn`, Weibo `sinaimg.cn`, Zhihu `zhimg.com`,
+         * WeChat `qpic.cn`, Bilibili `hdslb.com`, SSPai, 36Kr, Dongqiudi) load on the first hop.
+         */
+        fun resolvePreferredReferer(imageUrl: String): String? {
+            val host = runCatching { URI(imageUrl.trim()).host?.lowercase(Locale.US) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+            return when {
+                host.endsWith("hoopchina.com.cn") || host.endsWith("hupucdn.com") ||
+                    host.endsWith("hupu.com") || host.endsWith("shihuo.cn") -> "https://bbs.hupu.com/"
+                host.endsWith("sinaimg.cn") || host.endsWith("weibo.com") ||
+                    host.endsWith("weibo.cn") -> "https://weibo.com/"
+                host.endsWith("zhimg.com") || host.endsWith("zhihu.com") -> "https://www.zhihu.com/"
+                host.endsWith("qpic.cn") || host.endsWith("qlogo.cn") -> "https://mp.weixin.qq.com/"
+                host.endsWith("hdslb.com") || host.endsWith("bilibili.com") -> "https://www.bilibili.com/"
+                host.endsWith("sspai.com") -> "https://sspai.com/"
+                host.endsWith("36krcdn.com") || host.endsWith("36kr.com") -> "https://36kr.com/"
+                host.endsWith("doubanio.com") || host.endsWith("douban.com") -> "https://www.douban.com/"
+                host.endsWith("dongqiudi.com") -> "https://www.dongqiudi.com/"
+                host.endsWith("zhibo8.cc") || host.endsWith("qiumibao.com") -> "https://www.zhibo8.cc/"
+                host.endsWith("toutiaoimg.com") || host.endsWith("pstatp.com") ||
+                    host.endsWith("byteimg.com") -> "https://www.toutiao.com/"
+                host.endsWith("126.net") || host.endsWith("163.com") -> "https://www.163.com/"
+                host.endsWith("gtimg.cn") || host.endsWith("qq.com") -> "https://news.qq.com/"
+                host.endsWith("ifengimg.com") || host.endsWith("ifeng.com") -> "https://www.ifeng.com/"
+                else -> null
+            }
+        }
+
+        private fun deriveOriginReferer(url: String): String? = runCatching {
+            val u = URI(url.trim())
+            val scheme = u.scheme?.ifBlank { "https" } ?: "https"
+            val host = u.host?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            "$scheme://$host/"
+        }.getOrNull()
+
         /**
          * Extracts the largest embedded PNG frame inside a multi-entry Windows `.ico` container
          * when Android's native BitmapFactory rejects a multi-directory ICO header.
@@ -248,13 +470,27 @@ class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
 class ReedFlowViewModel(application: Application) : AndroidViewModel(application) {
 
     private val httpCacheDir = File(application.cacheDir, "reedflow_http_cache")
+    private val imageCacheDir = File(application.cacheDir, "reedflow_img_cache")
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .cache(Cache(httpCacheDir, 64L * 1024L * 1024L))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    val bitmapLoader = RemoteBitmapLoader(httpClient)
+    // Dedicated image HTTP pool isolated from background feed sync so visible thumbnails never starve
+    private val imageHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 18
+                maxRequestsPerHost = 6
+            }
+        )
+        .cache(Cache(imageCacheDir, 48L * 1024L * 1024L))
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    val bitmapLoader = RemoteBitmapLoader(imageHttpClient)
     private val database = ReedFlowDatabase(application)
     private val vault = CredentialVault(application)
     private val iconCacheDir = File(application.filesDir, "feed_icons").apply { mkdirs() }
@@ -290,12 +526,15 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         )
     )
 
+    private val cacheSizeLabelFlow = MutableStateFlow("0.0 MB")
+
     val uiState: StateFlow<ReedFlowUiState> = combine(
         database.revision,
         preferencesStore.state,
         fontManager.status,
-        transient
-    ) { _, prefs, fontStatus, tr ->
+        transient,
+        cacheSizeLabelFlow
+    ) { _, prefs, fontStatus, tr, cacheMb ->
         val accounts = database.getAccounts()
         val allFeeds = database.getFeedsWithUnreadCounts()
         val allArticles = database.getArticles(
@@ -458,10 +697,31 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             Instant.ofEpochMilli(item.publishedEpochMs).atZone(zone).toLocalDate() == todayLocal
         }
 
-        val cacheBytes = (httpCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
-            (iconCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
-            fontManager.cachedFontsSizeBytes()
-        val cacheMb = String.format(java.util.Locale.US, "%.1f MB", cacheBytes / (1024.0 * 1024.0))
+        // Hydrate ONLY the active Reader article + its immediate Prev/Next neighbors off-thread
+        val hydratedReaderMap: Map<Long, ArticleItem> = if (tr.route is ReedFlowRoute.Reader) {
+            val readerRoute = tr.route
+            val scopedForReader = app.huashan.reedflow.ui.home.filterTimelineArticles(
+                all = articles,
+                scope = readerRoute.returnScope,
+                filter = tr.bottomFilter,
+                query = tr.searchQuery,
+                sessionReadIds = tr.sessionReadArticleIds,
+                sortOrder = prefs.articleSortOrder
+            )
+            val idx = scopedForReader.indexOfFirst { it.id == readerRoute.articleId }
+            val targetIds = buildList {
+                add(readerRoute.articleId)
+                if (idx > 0) scopedForReader.getOrNull(idx - 1)?.id?.let(::add)
+                if (idx >= 0) scopedForReader.getOrNull(idx + 1)?.id?.let(::add)
+            }.distinct()
+            buildMap {
+                for (id in targetIds) {
+                    database.getArticleWithBody(id)?.let { put(id, it) }
+                }
+            }
+        } else {
+            emptyMap()
+        }
 
         ReedFlowUiState(
             route = tr.route,
@@ -478,6 +738,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             expandedFolders = tr.expandedFolders,
             sessionReadArticleIds = tr.sessionReadArticleIds,
             articles = articles,
+            hydratedReaderArticles = hydratedReaderMap,
             totalUnreadCount = feeds.sumOf { it.unreadCount },
             totalStarredCount = articles.count { it.isStarred },
             todayCount = todayCount,
@@ -498,18 +759,37 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             hasReadwiseToken = tr.hasStandaloneReadwiseToken || accounts.any { it.provider == AccountProvider.READWISE && it.isEnabled },
             selfUpdateStatus = tr.selfUpdateStatus
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReedFlowUiState())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReedFlowUiState())
 
     init {
         database.purgeShowcaseSeedsIfCloudConnected()
         PeriodicFeedSyncWorker.schedule(application, preferencesStore.state.value.syncIntervalMinutes)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { database.backfillMissingThumbnailsSafely() }
+            refreshCacheSizeNow()
+        }
         // Auto-refresh connected cloud accounts on cold start (populates native Miniflux feed icons & exact counters)
         if (database.getAccounts().any { it.provider != AccountProvider.LOCAL && it.isEnabled }) {
             refreshFeeds()
         }
     }
 
+    private fun refreshCacheSizeNow() {
+        val cacheBytes = runCatching {
+            (httpCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
+                (imageCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
+                (iconCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }) +
+                fontManager.cachedFontsSizeBytes()
+        }.getOrDefault(0L)
+        cacheSizeLabelFlow.value = String.format(Locale.US, "%.1f MB", cacheBytes / (1024.0 * 1024.0))
+    }
+
     fun navigateTo(route: ReedFlowRoute) {
+        if (route == ReedFlowRoute.SettingsAndSync) {
+            viewModelScope.launch(Dispatchers.IO) { refreshCacheSizeNow() }
+        }
         transient.update { cur ->
             val clearSessionRead = route == ReedFlowRoute.Subscriptions || route == ReedFlowRoute.AccountsHub
             cur.copy(
@@ -682,6 +962,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshFeeds() {
         if (transient.value.isSyncing) return
+        bitmapLoader.resetTransientFailures()
         viewModelScope.launch {
             transient.update {
                 it.copy(
@@ -691,6 +972,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             val res = syncCoordinator.syncAllEnabledAccounts()
+            withContext(Dispatchers.IO) { refreshCacheSizeNow() }
             transient.update {
                 it.copy(
                     isSyncing = false,
@@ -782,31 +1064,33 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     fun markVisibleRead(articles: List<ArticleItem>) {
         val unreadList = articles.filter { it.isUnread }
         if (unreadList.isEmpty()) return
-        database.markArticlesReadBatch(unreadList)
-        unreadList.map { it.accountId }.distinct().forEach(::flushPendingAsync)
-        transient.update { it.copy(statusMessage = "Marked ${unreadList.size} articles as read") }
+        viewModelScope.launch(Dispatchers.IO) {
+            database.markArticlesReadBatch(unreadList)
+            unreadList.map { it.accountId }.distinct().forEach(::flushPendingAsync)
+            transient.update { it.copy(statusMessage = "Marked ${unreadList.size} articles as read") }
+        }
     }
 
     fun markScopeRead(scope: TimelineScope, visibleArticles: List<ArticleItem>) {
-        val unreadList = visibleArticles.filter { it.isUnread }
-        if (unreadList.isNotEmpty()) {
-            database.markArticlesReadBatch(unreadList)
-            unreadList.map { it.accountId }.distinct().forEach(::flushPendingAsync)
-        }
-        val allFeeds = database.getFeedsWithUnreadCounts()
-        val scopeFeeds = when (scope) {
-            is TimelineScope.Feed -> allFeeds.filter { it.id == scope.feedId && it.unreadCount > 0 }
-            is TimelineScope.Folder -> allFeeds.filter {
-                it.folderTitle.equals(scope.folderName, ignoreCase = true) && it.unreadCount > 0
+        viewModelScope.launch(Dispatchers.IO) {
+            val unreadList = visibleArticles.filter { it.isUnread }
+            if (unreadList.isNotEmpty()) {
+                database.markArticlesReadBatch(unreadList)
+                unreadList.map { it.accountId }.distinct().forEach(::flushPendingAsync)
             }
-            else -> emptyList()
-        }
-        if (scopeFeeds.isNotEmpty()) {
-            viewModelScope.launch {
+            val allFeeds = database.getFeedsWithUnreadCounts()
+            val scopeFeeds = when (scope) {
+                is TimelineScope.Feed -> allFeeds.filter { it.id == scope.feedId && it.unreadCount > 0 }
+                is TimelineScope.Folder -> allFeeds.filter {
+                    it.folderTitle.equals(scope.folderName, ignoreCase = true) && it.unreadCount > 0
+                }
+                else -> emptyList()
+            }
+            if (scopeFeeds.isNotEmpty()) {
                 syncCoordinator.markMinifluxFeedsAllReadOnServer(scopeFeeds)
             }
+            transient.update { it.copy(statusMessage = "Marked as read") }
         }
-        transient.update { it.copy(statusMessage = "Marked as read") }
     }
 
     fun toggleBionicReading() {
@@ -1102,13 +1386,16 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     fun clearOfflineCaches() {
         viewModelScope.launch(Dispatchers.IO) {
+            bitmapLoader.clearMemoryCache()
             runCatching { httpClient.cache?.evictAll() }
+            runCatching { imageHttpClient.cache?.evictAll() }
             runCatching { iconCacheDir.listFiles()?.forEach { it.delete() } }
             database.clearExtractedCache()
             fontManager.clearDownloadedFonts()
             if (!preferencesStore.state.value.readerFontChoice.isBuiltIn) {
                 preferencesStore.update { it.copy(readerFontChoice = ReaderFontChoice.LXGW_WENKAI) }
             }
+            refreshCacheSizeNow()
             transient.update { it.copy(statusMessage = "Offline image, icon, full-text & downloaded font caches cleared") }
         }
     }

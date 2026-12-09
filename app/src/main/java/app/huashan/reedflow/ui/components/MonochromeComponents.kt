@@ -1,6 +1,5 @@
 package app.huashan.reedflow.ui.components
 
-import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -64,7 +63,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -82,8 +80,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.huashan.reedflow.model.FeedFilter
 import app.huashan.reedflow.model.SwipeAction
+import app.huashan.reedflow.ui.CachedLoadedImage
 import app.huashan.reedflow.ui.RemoteBitmapLoader
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
@@ -100,19 +100,19 @@ fun FeedFaviconBadge(
 ) {
     val palette = LocalReedFlowPalette.current
     val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceAtLeast(72) }
-    var bitmap by remember(iconUrl, px) {
-        mutableStateOf(if (iconUrl.isNotBlank()) loader.peek(iconUrl, px) else null)
+    var loaded by remember(iconUrl, px) {
+        mutableStateOf(if (iconUrl.isNotBlank()) loader.peekImage(iconUrl, px) else null)
     }
 
     LaunchedEffect(iconUrl, px) {
-        if (bitmap == null) {
-            bitmap = if (iconUrl.isNotBlank()) loader.load(iconUrl, px) else null
+        if (loaded == null && iconUrl.isNotBlank() && !loader.isKnownFailed(iconUrl)) {
+            loaded = loader.loadImage(iconUrl, px, allowRgb565 = false)
         }
     }
 
     val shape = if (circular) CircleShape else RoundedCornerShape((size.value * 0.23f).dp)
-    val bmp = bitmap
-    if (bmp != null) {
+    val entry = loaded
+    if (entry != null) {
         Box(
             modifier = Modifier
                 .size(size)
@@ -122,7 +122,7 @@ fun FeedFaviconBadge(
             contentAlignment = Alignment.Center
         ) {
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = entry.imageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize()
@@ -160,15 +160,19 @@ fun RemoteThumbnailBox(
 ) {
     val palette = LocalReedFlowPalette.current
     val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceAtLeast(96) }
-    var bitmap by remember(imageUrl) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(imageUrl) {
-        bitmap = loader.load(imageUrl, px)
+    var loaded by remember(imageUrl, px) {
+        mutableStateOf(if (imageUrl.isNotBlank()) loader.peekImage(imageUrl, px) else null)
     }
 
-    val bmp = bitmap ?: return
+    LaunchedEffect(imageUrl, px) {
+        if (loaded == null && imageUrl.isNotBlank() && !loader.isKnownFailed(imageUrl)) {
+            loaded = loader.loadImage(imageUrl, px, allowRgb565 = true)
+        }
+    }
+
+    val entry = loaded ?: return
     Image(
-        bitmap = bmp.asImageBitmap(),
+        bitmap = entry.imageBitmap,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = Modifier
@@ -189,16 +193,20 @@ fun TimelineRightThumbnail(
 ) {
     if (imageUrl.isBlank()) return
     val palette = LocalReedFlowPalette.current
-    val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceAtLeast(240) }
-    val cachedInitial = remember(imageUrl, px) { loader.peek(imageUrl, px) }
-    var bitmap by remember(imageUrl, px) { mutableStateOf(cachedInitial) }
-    var loadFailed by remember(imageUrl, px) { mutableStateOf(false) }
+    val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceIn(160, 260) }
+    val cachedInitial = remember(imageUrl, px) { loader.peekImage(imageUrl, px) }
+    var loaded by remember(imageUrl, px) { mutableStateOf(cachedInitial) }
+    var loadFailed by remember(imageUrl, px) {
+        mutableStateOf(cachedInitial == null && loader.isKnownFailed(imageUrl))
+    }
 
     LaunchedEffect(imageUrl, px) {
-        if (bitmap == null && !loadFailed) {
-            val loaded = loader.load(imageUrl, px)
-            if (loaded != null) {
-                bitmap = loaded
+        if (loaded == null && !loadFailed) {
+            // 36ms settle micro-debounce so rapid scroll flings cancel offscreen rows before opening sockets
+            delay(36)
+            val fetched = loader.loadImage(imageUrl, px, allowRgb565 = true)
+            if (fetched != null) {
+                loaded = fetched
             } else {
                 loadFailed = true
             }
@@ -217,10 +225,10 @@ fun TimelineRightThumbnail(
             .background(palette.elevatedBg)
             .border(0.5.dp, palette.hairline, shape)
     ) {
-        val bmp = bitmap
-        if (bmp != null) {
+        val entry = loaded
+        if (entry != null) {
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = entry.imageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alpha = contentAlpha,
@@ -237,17 +245,22 @@ fun FullWidthRemoteImage(
     loader: RemoteBitmapLoader
 ) {
     val palette = LocalReedFlowPalette.current
-    var bitmap by remember(imageUrl) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(imageUrl) {
-        bitmap = loader.load(imageUrl, maxDimPx = 1280)
+    val maxDim = 1280
+    var loaded by remember(imageUrl) {
+        mutableStateOf<CachedLoadedImage?>(loader.peekImage(imageUrl, maxDim))
     }
 
-    val bmp = bitmap ?: return
-    val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 3.0f)
+    LaunchedEffect(imageUrl) {
+        if (loaded == null && imageUrl.isNotBlank() && !loader.isKnownFailed(imageUrl)) {
+            loaded = loader.loadImage(imageUrl, maxDimPx = maxDim, allowRgb565 = false)
+        }
+    }
+
+    val entry = loaded ?: return
+    val ratio = (entry.width.toFloat() / entry.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 3.0f)
     Column(modifier = Modifier.fillMaxWidth()) {
         Image(
-            bitmap = bmp.asImageBitmap(),
+            bitmap = entry.imageBitmap,
             contentDescription = altText.ifBlank { null },
             contentScale = ContentScale.FillWidth,
             modifier = Modifier

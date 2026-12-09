@@ -220,6 +220,7 @@ class FeedFilterTest {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.9", "v0.1-beta.10"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.10", "v0.1-beta.11"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.11", "v0.1-beta.12"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.12", "v0.1-beta.13"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -562,5 +563,37 @@ class FeedFilterTest {
             """.trimIndent()
         )
         assertEquals(null, app.huashan.reedflow.sync.ReadwiseSyncClient.parseDocumentJson(highlightChildJson))
+    }
+
+    @Test
+    fun `anti-hotlink referer resolver maps hupu weibo zhihu wechat and bilibili cdns accurately`() {
+        assertEquals(
+            "https://bbs.hupu.com/",
+            app.huashan.reedflow.ui.RemoteBitmapLoader.resolvePreferredReferer("https://i1.hoopchina.com.cn/blogfile/202612/01/goal.jpg")
+        )
+        assertEquals(
+            "https://bbs.hupu.com/",
+            app.huashan.reedflow.ui.RemoteBitmapLoader.resolvePreferredReferer("http://w1.hoopchina.com.cn/hupuapp/bbs/123.png")
+        )
+        assertEquals(
+            "https://weibo.com/",
+            app.huashan.reedflow.ui.RemoteBitmapLoader.resolvePreferredReferer("https://wx2.sinaimg.cn/mw690/abc.jpg")
+        )
+        assertEquals(
+            "https://www.zhihu.com/",
+            app.huashan.reedflow.ui.RemoteBitmapLoader.resolvePreferredReferer("https://picx.zhimg.com/v2-1234.jpg")
+        )
+        assertEquals(
+            "https://mp.weixin.qq.com/",
+            app.huashan.reedflow.ui.RemoteBitmapLoader.resolvePreferredReferer("https://mmbiz.qpic.cn/mmbiz_png/xyz/640")
+        )
+        assertEquals(
+            "https://www.bilibili.com/",
+            app.huashan.reedflow.ui.RemoteBitmapLoader.resolvePreferredReferer("https://i0.hdslb.com/bfs/archive/cover.jpg")
+        )
+        assertEquals(
+            null,
+            app.huashan.reedflow.ui.RemoteBitmapLoader.resolvePreferredReferer("https://daringfireball.net/graphics/logos/df.png")
+        )
     }
 }
