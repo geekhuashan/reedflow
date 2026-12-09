@@ -116,13 +116,40 @@ data class FeedSubscription(
     val feedUrl: String,
     val siteUrl: String,
     val iconUrl: String,
-    val unreadCount: Int = 0
+    /** Authoritative unread count shown to the user: max(server counter, local unread rows). */
+    val unreadCount: Int = 0,
+    /** Unread rows actually stored on this device. */
+    val localUnreadCount: Int = unreadCount,
+    /** Server-side counter (e.g. Miniflux `/v1/feeds/counters`), or -1 when the source has none. */
+    val serverUnreadCount: Int = -1,
+    /** All rows stored on this device for this feed. */
+    val totalCount: Int = 0,
+    val starredCount: Int = 0
+) {
+    /** True when the server knows about unread entries that have not been downloaded yet. */
+    val hasUndownloadedUnread: Boolean
+        get() = serverUnreadCount > localUnreadCount
+
+    /** The number a directory row shows for the active bottom filter (null = show no number). */
+    fun countFor(filter: FeedFilter): Int? = when (filter) {
+        FeedFilter.UNREAD -> unreadCount
+        FeedFilter.STARRED -> starredCount
+        FeedFilter.ALL -> null
+    }
+}
+
+/** One feed row in the directory together with the number it shows for the active filter. */
+data class DirectoryFeedRow(
+    val feed: FeedSubscription,
+    /** Null = show no number (All filter). */
+    val displayCount: Int?
 )
 
 data class FolderGroup(
     val title: String,
-    val feeds: List<FeedSubscription>,
-    val unreadCount: Int
+    val rows: List<DirectoryFeedRow>,
+    /** Count for the active bottom filter; null when the filter shows no numbers (All). */
+    val displayCount: Int?
 )
 
 data class ArticleItem(

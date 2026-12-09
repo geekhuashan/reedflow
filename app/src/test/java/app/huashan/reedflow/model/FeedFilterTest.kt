@@ -389,93 +389,25 @@ class FeedFilterTest {
     }
 
     @Test
-    fun `timeline articles sort from newest to oldest by default and from oldest to newest when selected`() {
-        val defaults = app.huashan.reedflow.model.ReaderPreferences()
-        assertEquals(ArticleSortOrder.NEWEST_FIRST, defaults.articleSortOrder)
+    fun `timeline sort defaults to newest first`() {
+        // Ordering itself is verified against real SQLite in TimelineQueryTest.
+        assertEquals(ArticleSortOrder.NEWEST_FIRST, ReaderPreferences().articleSortOrder)
+    }
 
-        val items = listOf(
-            ArticleItem(
-                id = 2L,
-                accountId = 1L,
-                remoteId = "2",
-                feedId = 10L,
-                feedTitle = "虎扑",
-                feedIconUrl = "",
-                folderTitle = "足球",
-                title = "中午的文章",
-                author = "",
-                articleUrl = "",
-                summary = "",
-                contentHtml = "",
-                fullContentHtml = null,
-                thumbnailUrl = null,
-                publishedEpochMs = 2_000_000L,
-                changedAt = "",
-                readingMinutes = 1,
-                isUnread = true,
-                isStarred = false
-            ),
-            ArticleItem(
-                id = 1L,
-                accountId = 1L,
-                remoteId = "1",
-                feedId = 10L,
-                feedTitle = "虎扑",
-                feedIconUrl = "",
-                folderTitle = "足球",
-                title = "最早的文章",
-                author = "",
-                articleUrl = "",
-                summary = "",
-                contentHtml = "",
-                fullContentHtml = null,
-                thumbnailUrl = null,
-                publishedEpochMs = 1_000_000L,
-                changedAt = "",
-                readingMinutes = 1,
-                isUnread = true,
-                isStarred = false
-            ),
-            ArticleItem(
-                id = 3L,
-                accountId = 1L,
-                remoteId = "3",
-                feedId = 10L,
-                feedTitle = "虎扑",
-                feedIconUrl = "",
-                folderTitle = "足球",
-                title = "最新的文章",
-                author = "",
-                articleUrl = "",
-                summary = "",
-                contentHtml = "",
-                fullContentHtml = null,
-                thumbnailUrl = null,
-                publishedEpochMs = 3_000_000L,
-                changedAt = "",
-                readingMinutes = 1,
-                isUnread = true,
-                isStarred = false
-            )
+    @Test
+    fun `directory row counts follow the bottom filter`() {
+        val feed = FeedSubscription(
+            id = 1L, accountId = 1L, remoteId = "10", folderTitle = "足球", title = "虎扑",
+            feedUrl = "", siteUrl = "", iconUrl = "",
+            unreadCount = 1834, localUnreadCount = 120, serverUnreadCount = 1834,
+            totalCount = 400, starredCount = 7
         )
-
-        val newestFirst = app.huashan.reedflow.ui.home.filterTimelineArticles(
-            all = items,
-            scope = TimelineScope.AllUnread,
-            filter = FeedFilter.UNREAD,
-            query = "",
-            sortOrder = ArticleSortOrder.NEWEST_FIRST
-        )
-        assertEquals(listOf(3L, 2L, 1L), newestFirst.map { it.id })
-
-        val oldestFirst = app.huashan.reedflow.ui.home.filterTimelineArticles(
-            all = items,
-            scope = TimelineScope.AllUnread,
-            filter = FeedFilter.UNREAD,
-            query = "",
-            sortOrder = ArticleSortOrder.OLDEST_FIRST
-        )
-        assertEquals(listOf(1L, 2L, 3L), oldestFirst.map { it.id })
+        assertEquals(1834, feed.countFor(FeedFilter.UNREAD))
+        assertEquals(7, feed.countFor(FeedFilter.STARRED))
+        assertEquals(null, feed.countFor(FeedFilter.ALL))
+        assertTrue(feed.hasUndownloadedUnread)
+        assertFalse(feed.copy(localUnreadCount = 1834).hasUndownloadedUnread)
+        assertFalse(feed.copy(serverUnreadCount = -1).hasUndownloadedUnread)
     }
 
     @Test

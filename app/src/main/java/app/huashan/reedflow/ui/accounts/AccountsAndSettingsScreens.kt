@@ -762,8 +762,8 @@ fun SettingsAndSyncScreen(
                                 }
                             )
                             MonochromeToggleRow(
-                                title = "Readwise 账号内读完同时归档",
-                                subtitle = "开启后在 Readwise 账号内标为已读会将文档移入 Archive（默认仅标 seen）",
+                                title = "Archive Readwise Feed Items When Read",
+                                subtitle = "Library items (Inbox / Later) are always archived when read. This only affects the RSS Feed stream, which is otherwise just marked as seen.",
                                 checked = preferences.archiveReadwiseOnMarkRead,
                                 onCheckedChange = { v -> onUpdatePreference { it.copy(archiveReadwiseOnMarkRead = v) } }
                             )

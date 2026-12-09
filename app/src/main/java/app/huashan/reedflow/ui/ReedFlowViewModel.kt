@@ -13,10 +13,12 @@ import app.huashan.reedflow.BuildConfig
 import app.huashan.reedflow.data.CredentialVault
 import app.huashan.reedflow.data.PreferencesStore
 import app.huashan.reedflow.data.ReedFlowDatabase
+import app.huashan.reedflow.data.TimelineQuery
 import app.huashan.reedflow.engine.FeedAndOpmlParser
 import app.huashan.reedflow.model.AccountProvider
 import app.huashan.reedflow.model.ArticleItem
 import app.huashan.reedflow.model.ArticleSortOrder
+import app.huashan.reedflow.model.DirectoryFeedRow
 import app.huashan.reedflow.model.DiscoveredFeedCandidate
 import app.huashan.reedflow.model.FeedFilter
 import app.huashan.reedflow.model.FeedSubscription
@@ -38,8 +40,10 @@ import app.huashan.reedflow.ui.theme.BuiltInWenKaiFontFamily
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
 import app.huashan.reedflow.ui.theme.ReaderFontChoice
 import app.huashan.reedflow.ui.theme.ReaderFontManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -98,7 +102,8 @@ data class ReedFlowUiState(
     val isReadwiseAccountActive: Boolean = false,
     val readwiseInboxCount: Int = 0,
     val readwiseLaterCount: Int = 0,
-    val readwiseArchiveCount: Int = 0,
+    /** Null in Unread mode: Archive holds read items, so an "unread" number would mislead. */
+    val readwiseArchiveCount: Int? = null,
     val accountSummaries: List<AccountHubSummary> = emptyList(),
     val bottomFilter: FeedFilter = FeedFilter.UNREAD,
     val accounts: List<SyncAccount> = emptyList(),
@@ -106,11 +111,21 @@ data class ReedFlowUiState(
     val folderGroups: List<FolderGroup> = emptyList(),
     val expandedFolders: Set<String> = emptySet(),
     val sessionReadArticleIds: Set<Long> = emptySet(),
-    val articles: List<ArticleItem> = emptyList(),
+    /** Scope whose rows are in [timelineArticles] (kept while the timeline slides away). */
+    val timelineScope: TimelineScope? = null,
+    /** Current page of the timeline, already scoped, filtered, searched and sorted in SQLite. */
+    val timelineArticles: List<ArticleItem> = emptyList(),
+    /** Rows matching the timeline without the page limit (drives "load more"). */
+    val timelineMatchCount: Int = 0,
+    /** Authoritative unread count of the timeline scope (server counters included). */
+    val timelineUnreadCount: Int = 0,
+    /** True while unread entries the server knows about are being downloaded for this scope. */
+    val isHydratingTimeline: Boolean = false,
+    val timelineHydrationFailed: Boolean = false,
     val hydratedReaderArticles: Map<Long, ArticleItem> = emptyMap(),
     val totalUnreadCount: Int = 0,
     val totalStarredCount: Int = 0,
-    val todayCount: Int = 0,
+    val totalItemCount: Int = 0,
     val preferences: ReaderPreferences = ReaderPreferences(),
     val fontStatus: FontDownloadStatus = FontDownloadStatus(),
     val activeReaderFontFamily: FontFamily = BuiltInWenKaiFontFamily,
@@ -500,12 +515,33 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     private val selfUpdater = AppSelfUpdater(application, httpClient)
     private var debouncedScrollFlushJob: Job? = null
 
+    /** The one running on-demand download of a scope's server-only unread entries (main thread). */
+    private var hydrationJob: Job? = null
+    /** Account + scope of [hydrationJob]: two accounts can have folders with the same name. */
+    private var hydrationJobKey: Pair<Long?, TimelineScope>? = null
+    /** feedId → time of the last on-demand download that finished without errors (main thread). */
+    private val hydrationFinishedAtMs = HashMap<Long, Long>()
+
+    /** Last queried timeline, reused while the timeline slides out instead of querying again. */
+    private data class TimelineSnapshot(
+        val scope: TimelineScope,
+        val articles: List<ArticleItem>,
+        val matchCount: Int,
+        val unreadCount: Int
+    )
+    @Volatile private var lastTimelineSnapshot: TimelineSnapshot? = null
+
     private data class TransientState(
         val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
         val activeAccountId: Long? = null,
         val bottomFilter: FeedFilter = FeedFilter.UNREAD,
         val expandedFolders: Set<String> = emptySet(),
         val sessionReadArticleIds: Set<Long> = emptySet(),
+        /** Last opened timeline scope; survives popping back so the exit animation keeps its rows. */
+        val timelineScope: TimelineScope? = null,
+        val timelinePageLimit: Int = TIMELINE_PAGE_SIZE,
+        val hydratingScope: TimelineScope? = null,
+        val hydrationFailedScope: TimelineScope? = null,
         val isSyncing: Boolean = false,
         val isDiscoveringFeed: Boolean = false,
         val discoveredCandidate: DiscoveredFeedCandidate? = null,
@@ -528,6 +564,26 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     private val cacheSizeLabelFlow = MutableStateFlow("0.0 MB")
 
+    private fun buildTimelineQuery(
+        scope: TimelineScope,
+        tr: TransientState,
+        accountId: Long?,
+        prefs: ReaderPreferences
+    ): TimelineQuery {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        return TimelineQuery(
+            accountId = accountId,
+            scope = scope,
+            filter = tr.bottomFilter,
+            searchQuery = tr.searchQuery,
+            sessionReadIds = tr.sessionReadArticleIds,
+            oldestFirst = prefs.articleSortOrder == ArticleSortOrder.OLDEST_FIRST,
+            todayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli(),
+            todayEndMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        )
+    }
+
     val uiState: StateFlow<ReedFlowUiState> = combine(
         database.revision,
         preferencesStore.state,
@@ -537,10 +593,6 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     ) { _, prefs, fontStatus, tr, cacheMb ->
         val accounts = database.getAccounts()
         val allFeeds = database.getFeedsWithUnreadCounts()
-        val allArticles = database.getArticles(
-            limit = 2500,
-            oldestFirst = prefs.articleSortOrder == ArticleSortOrder.OLDEST_FIRST
-        )
 
         val minifluxCount = accounts.count { it.provider == AccountProvider.MINIFLUX }
         val visibleAccounts = accounts.filter { acct ->
@@ -548,10 +600,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         }
         val summaries = visibleAccounts.map { acct ->
             val acctFeeds = allFeeds.filter { it.accountId == acct.id }
-            val acctArticles = allArticles.filter { it.accountId == acct.id }
             val unread = acctFeeds.sumOf { it.unreadCount }
-            val starred = acctArticles.count { it.isStarred }
-            val total = maxOf(unread, acctArticles.size)
             val label = when (acct.provider) {
                 AccountProvider.MINIFLUX -> if (minifluxCount > 1 && acct.username.isNotBlank()) {
                     "Reader (${acct.username})"
@@ -567,8 +616,8 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 account = acct,
                 displayTitle = label,
                 unreadCount = unread,
-                starredCount = starred,
-                totalCount = total
+                starredCount = acctFeeds.sumOf { it.starredCount },
+                totalCount = maxOf(unread, acctFeeds.sumOf { it.totalCount })
             )
         }
 
@@ -584,48 +633,52 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         } else {
             allFeeds
         }
-        val articles = if (resolvedAccountId != null) {
-            allArticles.filter { it.accountId == resolvedAccountId }
-        } else {
-            allArticles
-        }
 
-        // Enrich Readwise virtual tag rows (`rw2:tag:*`) & Archive sub-rows with live item counts
-        val feeds = if (isReadwiseActive) {
-            rawFeeds.map { f ->
-                when {
-                    f.remoteId.startsWith("rw2:tag:") -> {
-                        val tagLabel = f.title.removePrefix("#")
-                        val count = when (tr.bottomFilter) {
-                            FeedFilter.STARRED -> articles.count { a ->
-                                a.isStarred && a.tags.any { it.equals(tagLabel, ignoreCase = true) }
-                            }
-                            FeedFilter.UNREAD -> articles.count { a ->
-                                a.isUnread && a.tags.any { it.equals(tagLabel, ignoreCase = true) }
-                            }
-                            FeedFilter.ALL -> articles.count { a ->
-                                a.tags.any { it.equals(tagLabel, ignoreCase = true) }
-                            }
-                        }
-                        f.copy(unreadCount = count)
-                    }
-                    f.title.equals("Archive", ignoreCase = true) -> {
-                        val archivedTotal = articles.count { it.feedId == f.id }
-                        f.copy(unreadCount = archivedTotal)
-                    }
-                    tr.bottomFilter == FeedFilter.ALL -> {
-                        val totalInFeed = maxOf(f.unreadCount, articles.count { it.feedId == f.id })
-                        f.copy(unreadCount = totalInFeed)
-                    }
-                    else -> f
+        // Readwise virtual tag rows (`rw2:tag:*`) own no entries; give them live per-tag counters.
+        val tagged = if (isReadwiseActive && resolvedAccountId != null) {
+            database.getTaggedEntryFlags(resolvedAccountId)
+        } else {
+            emptyList()
+        }
+        val feeds = if (isReadwiseActive && rawFeeds.any { it.remoteId.startsWith("rw2:tag:") }) {
+            // One pass over the tagged items: lowercase tag → [total, unread, starred].
+            val tally = HashMap<String, IntArray>()
+            for ((tagsText, isUnread, isStarred) in tagged) {
+                for (tag in tagsText.split('\t').mapNotNull { t -> t.trim().lowercase().ifBlank { null } }.distinct()) {
+                    val c = tally.getOrPut(tag) { IntArray(3) }
+                    c[0]++
+                    if (isUnread) c[1]++
+                    if (isStarred) c[2]++
                 }
+            }
+            rawFeeds.map { f ->
+                if (!f.remoteId.startsWith("rw2:tag:")) return@map f
+                val c = tally[f.title.removePrefix("#").trim().lowercase()] ?: IntArray(3)
+                f.copy(
+                    unreadCount = c[1],
+                    localUnreadCount = c[1],
+                    serverUnreadCount = -1,
+                    totalCount = c[0],
+                    starredCount = c[2]
+                )
             }
         } else {
             rawFeeds
         }
 
+        fun isReadwiseArchiveRow(f: FeedSubscription) =
+            isReadwiseActive && f.title.equals("Archive", ignoreCase = true)
+
+        // Every directory number follows the bottom filter: Unread → unread, Starred → starred,
+        // All → no numbers. Readwise "Archive" rows hold archived (read) items, so in Unread mode
+        // they show no number at all.
+        fun rowCount(f: FeedSubscription): Int? = when {
+            isReadwiseArchiveRow(f) && tr.bottomFilter == FeedFilter.UNREAD -> null
+            else -> f.countFor(tr.bottomFilter)
+        }
+
         val groups = if (isReadwiseActive) {
-            // Keep ALL canonical Readwise sidebar sections visible in exact Readwise Reader sidebar order!
+            // Keep ALL canonical Readwise sidebar sections visible in Readwise Reader sidebar order.
             val queueOrder = mapOf("Inbox" to 0, "Later" to 1, "Shortlist" to 2, "Archive" to 3)
             val groupedMap = feeds.groupBy { it.folderTitle.ifBlank { "Articles" } }
             val orderedTitles = buildList {
@@ -643,27 +696,28 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                         compareBy<FeedSubscription> { queueOrder[it.title] ?: 50 }
                             .thenBy { it.title.lowercase() }
                     )
-                    // Folder header badge counts unarchived active items (excluding Archive rows in UNREAD mode)
-                    val headerCount = if (tr.bottomFilter == FeedFilter.UNREAD && folder != "Tags") {
-                        sortedChildren.filter { !it.title.equals("Archive", ignoreCase = true) }
-                            .sumOf { it.unreadCount }
-                    } else {
-                        sortedChildren.sumOf { it.unreadCount }
+                    // Folder header sums its active (non-Archive) rows; tag rows overlap, so the
+                    // Tags header counts distinct tagged items instead of summing tag badges.
+                    val headerCount: Int? = when {
+                        tr.bottomFilter == FeedFilter.ALL -> null
+                        folder == "Tags" -> tagged.count { (_, isUnread, isStarred) ->
+                            if (tr.bottomFilter == FeedFilter.STARRED) isStarred else isUnread
+                        }
+                        else -> sortedChildren
+                            .filter { tr.bottomFilter != FeedFilter.UNREAD || !isReadwiseArchiveRow(it) }
+                            .sumOf { it.countFor(tr.bottomFilter) ?: 0 }
                     }
                     FolderGroup(
                         title = folder,
-                        feeds = sortedChildren,
-                        unreadCount = headerCount
+                        rows = sortedChildren.map { DirectoryFeedRow(it, rowCount(it)) },
+                        displayCount = headerCount
                     )
                 }
             }
         } else {
             val filteredFeedsForDirectory = when (tr.bottomFilter) {
                 FeedFilter.UNREAD -> feeds.filter { it.unreadCount > 0 }
-                FeedFilter.STARRED -> {
-                    val starredFeedIds = articles.filter { it.isStarred }.map { it.feedId }.toSet()
-                    feeds.filter { it.id in starredFeedIds }
-                }
+                FeedFilter.STARRED -> feeds.filter { it.starredCount > 0 }
                 FeedFilter.ALL -> feeds
             }
             filteredFeedsForDirectory
@@ -671,48 +725,86 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 .map { (folder, list) ->
                     FolderGroup(
                         title = folder,
-                        feeds = list,
-                        unreadCount = list.sumOf { it.unreadCount }
+                        rows = list.map { DirectoryFeedRow(it, rowCount(it)) },
+                        displayCount = if (tr.bottomFilter == FeedFilter.ALL) {
+                            null
+                        } else {
+                            list.sumOf { it.countFor(tr.bottomFilter) ?: 0 }
+                        }
                     )
                 }
-                .sortedBy { it.title }
+                .sortedBy { it.title.lowercase(Locale.ROOT) }
         }
 
-        val rwInboxCount = if (isReadwiseActive) {
-            articles.count { it.folderTitle != "Feed" && it.feedTitle.equals("Inbox", ignoreCase = true) }
-        } else 0
-        val rwLaterCount = if (isReadwiseActive) {
-            articles.count {
-                it.folderTitle != "Feed" &&
-                    (it.feedTitle.equals("Later", ignoreCase = true) || it.feedTitle.equals("Shortlist", ignoreCase = true))
+        fun readwiseQueueCount(vararg titles: String): Int = feeds
+            .filter { f -> f.folderTitle != "Feed" && titles.any { f.title.equals(it, ignoreCase = true) } }
+            .sumOf { f ->
+                if (f.title.equals("Archive", ignoreCase = true)) {
+                    if (tr.bottomFilter == FeedFilter.STARRED) f.starredCount else f.totalCount
+                } else {
+                    f.countFor(tr.bottomFilter) ?: f.totalCount
+                }
             }
-        } else 0
-        val rwArchiveCount = if (isReadwiseActive) {
-            articles.count { it.folderTitle != "Feed" && it.feedTitle.equals("Archive", ignoreCase = true) }
-        } else 0
+        val rwInboxCount = if (isReadwiseActive) readwiseQueueCount("Inbox") else 0
+        val rwLaterCount = if (isReadwiseActive) readwiseQueueCount("Later", "Shortlist") else 0
+        val rwArchiveCount = if (isReadwiseActive && tr.bottomFilter != FeedFilter.UNREAD) {
+            readwiseQueueCount("Archive")
+        } else {
+            null
+        }
 
-        val todayLocal = LocalDate.now()
-        val zone = ZoneId.systemDefault()
-        val todayCount = articles.count { item ->
-            Instant.ofEpochMilli(item.publishedEpochMs).atZone(zone).toLocalDate() == todayLocal
+        val accountUnread = feeds.filter { !it.remoteId.startsWith("rw2:tag:") }.sumOf { it.unreadCount }
+        val accountStarred = feeds.filter { !it.remoteId.startsWith("rw2:tag:") }.sumOf { it.starredCount }
+        val accountTotal = maxOf(accountUnread, feeds.filter { !it.remoteId.startsWith("rw2:tag:") }.sumOf { it.totalCount })
+
+        // ---- Timeline: query exactly the active scope from SQLite, one page at a time ----
+        val routeScope = when (val r = tr.route) {
+            is ReedFlowRoute.Timeline -> r.scope
+            is ReedFlowRoute.Reader -> r.returnScope
+            else -> null
+        }
+        val timelineScope = routeScope ?: tr.timelineScope
+        var timelineArticles: List<ArticleItem> = emptyList()
+        var timelineMatchCount = 0
+        var timelineUnreadCount = 0
+        val reusable = lastTimelineSnapshot?.takeIf { routeScope == null && it.scope == timelineScope }
+        if (reusable != null) {
+            // Timeline is closed (only its exit animation may still show): no new queries.
+            timelineArticles = reusable.articles
+            timelineMatchCount = reusable.matchCount
+            timelineUnreadCount = reusable.unreadCount
+        } else if (routeScope != null) {
+            val q = buildTimelineQuery(routeScope, tr, resolvedAccountId, prefs)
+            timelineArticles = database.getTimelineArticles(q, tr.timelinePageLimit)
+            timelineMatchCount = if (timelineArticles.size < tr.timelinePageLimit) {
+                timelineArticles.size
+            } else {
+                database.countTimelineArticles(q)
+            }
+            val scopeFeeds = when (routeScope) {
+                TimelineScope.AllUnread, TimelineScope.AllItems -> feeds.filter { !it.remoteId.startsWith("rw2:tag:") }
+                is TimelineScope.Folder -> feeds.filter { it.folderTitle.equals(routeScope.folderName, ignoreCase = true) }
+                is TimelineScope.Feed -> feeds.filter { it.id == routeScope.feedId && !it.remoteId.startsWith("rw2:tag:") }
+                else -> null
+            }
+            // Feed counters include unread entries still on the server; they only describe the view
+            // when it is not narrowed by a search or by the Starred filter.
+            timelineUnreadCount = if (scopeFeeds != null && tr.searchQuery.isBlank() && tr.bottomFilter != FeedFilter.STARRED) {
+                scopeFeeds.sumOf { it.unreadCount }
+            } else {
+                database.countTimelineArticles(q.copy(sessionReadIds = emptySet()), onlyUnread = true)
+            }
+            lastTimelineSnapshot = TimelineSnapshot(routeScope, timelineArticles, timelineMatchCount, timelineUnreadCount)
         }
 
         // Hydrate ONLY the active Reader article + its immediate Prev/Next neighbors off-thread
         val hydratedReaderMap: Map<Long, ArticleItem> = if (tr.route is ReedFlowRoute.Reader) {
             val readerRoute = tr.route
-            val scopedForReader = app.huashan.reedflow.ui.home.filterTimelineArticles(
-                all = articles,
-                scope = readerRoute.returnScope,
-                filter = tr.bottomFilter,
-                query = tr.searchQuery,
-                sessionReadIds = tr.sessionReadArticleIds,
-                sortOrder = prefs.articleSortOrder
-            )
-            val idx = scopedForReader.indexOfFirst { it.id == readerRoute.articleId }
+            val idx = timelineArticles.indexOfFirst { it.id == readerRoute.articleId }
             val targetIds = buildList {
                 add(readerRoute.articleId)
-                if (idx > 0) scopedForReader.getOrNull(idx - 1)?.id?.let(::add)
-                if (idx >= 0) scopedForReader.getOrNull(idx + 1)?.id?.let(::add)
+                if (idx > 0) timelineArticles.getOrNull(idx - 1)?.id?.let(::add)
+                if (idx >= 0) timelineArticles.getOrNull(idx + 1)?.id?.let(::add)
             }.distinct()
             buildMap {
                 for (id in targetIds) {
@@ -737,11 +829,16 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             folderGroups = groups,
             expandedFolders = tr.expandedFolders,
             sessionReadArticleIds = tr.sessionReadArticleIds,
-            articles = articles,
+            timelineScope = timelineScope,
+            timelineArticles = timelineArticles,
+            timelineMatchCount = timelineMatchCount,
+            timelineUnreadCount = timelineUnreadCount,
+            isHydratingTimeline = timelineScope != null && tr.hydratingScope == timelineScope,
+            timelineHydrationFailed = timelineScope != null && tr.hydrationFailedScope == timelineScope,
             hydratedReaderArticles = hydratedReaderMap,
-            totalUnreadCount = feeds.sumOf { it.unreadCount },
-            totalStarredCount = articles.count { it.isStarred },
-            todayCount = todayCount,
+            totalUnreadCount = accountUnread,
+            totalStarredCount = accountStarred,
+            totalItemCount = accountTotal,
             preferences = prefs,
             fontStatus = fontStatus,
             activeReaderFontFamily = fontManager.resolveFontFamily(prefs.readerFontChoice),
@@ -803,12 +900,15 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openAccountDirectory(accountId: Long) {
+        // A download for another account's folder must not keep its spinner or its slot.
+        if (hydrationJobKey?.first != accountId) hydrationJob?.cancel()
         transient.update { cur ->
             cur.copy(
                 activeAccountId = accountId,
                 route = ReedFlowRoute.Subscriptions,
                 expandedFolders = emptySet(),
                 sessionReadArticleIds = emptySet(),
+                timelineScope = null,
                 isSearchActive = false,
                 searchQuery = "",
                 statusMessage = null
@@ -837,53 +937,111 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             else -> scope
         }
 
-        val isArchiveView = (effectiveScope is TimelineScope.ReadwiseLocation && effectiveScope.locationKey == "archive") ||
-            (effectiveScope is TimelineScope.Feed && effectiveScope.feedTitle.equals("Archive", ignoreCase = true))
-
-        val matchingFilter = when {
-            isArchiveView -> FeedFilter.ALL
-            effectiveScope == TimelineScope.Starred -> FeedFilter.STARRED
-            effectiveScope == TimelineScope.AllUnread -> FeedFilter.UNREAD
-            effectiveScope == TimelineScope.AllItems || effectiveScope == TimelineScope.Today -> FeedFilter.ALL
-            effectiveScope is TimelineScope.ReadwiseLocation -> FeedFilter.UNREAD
-            else -> transient.value.bottomFilter
+        // The bottom filter is shared by Accounts, Directory and Timeline. Only the smart rows,
+        // whose label *is* a filter (Unread / Starred / All Items), pin it; folders, feeds and
+        // Readwise queues keep whatever the user selected (Archive ignores it in the query).
+        val pinnedFilter = when (effectiveScope) {
+            TimelineScope.Starred -> FeedFilter.STARRED
+            TimelineScope.AllUnread -> FeedFilter.UNREAD
+            TimelineScope.AllItems -> FeedFilter.ALL
+            else -> null
         }
         transient.update {
             it.copy(
                 route = ReedFlowRoute.Timeline(effectiveScope),
-                bottomFilter = matchingFilter,
+                timelineScope = effectiveScope,
+                timelinePageLimit = TIMELINE_PAGE_SIZE,
+                bottomFilter = pinnedFilter ?: it.bottomFilter,
                 sessionReadArticleIds = emptySet(),
+                hydrationFailedScope = null,
                 isSearchActive = false,
                 searchQuery = ""
             )
         }
-        // Hydrate unread entries on demand (respecting active sort direction asc/desc)
         hydrateScopeOnDemand(effectiveScope)
+    }
+
+    /** Called when the timeline (or the reader) gets close to the last loaded row. */
+    fun loadMoreTimeline() {
+        val st = uiState.value
+        if (st.timelineArticles.size >= st.timelineMatchCount) return
+        transient.update { cur ->
+            // Grow only once the current page has actually been delivered, so a burst of scroll
+            // callbacks while a page is still loading does not skip ahead several pages.
+            if (st.timelineArticles.size >= cur.timelinePageLimit) {
+                cur.copy(timelinePageLimit = cur.timelinePageLimit + TIMELINE_PAGE_SIZE)
+            } else {
+                cur
+            }
+        }
+    }
+
+    fun retryTimelineHydration() {
+        val scope = transient.value.timelineScope ?: return
+        if (scope is TimelineScope.Feed || scope is TimelineScope.Folder) {
+            transient.update { it.copy(hydrationFailedScope = null) }
+            hydrateScopeOnDemand(scope, force = true)
+        } else {
+            // Account-wide views are filled by the regular sync, not by a per-feed download.
+            refreshFeeds()
+        }
     }
 
     fun setArticleSortOrder(order: ArticleSortOrder, activeScope: TimelineScope? = null) {
         if (preferencesStore.state.value.articleSortOrder == order) return
         preferencesStore.update { it.copy(articleSortOrder = order) }
-        transient.update { it.copy(sessionReadArticleIds = emptySet()) }
-        if (activeScope != null) {
-            hydrateScopeOnDemand(activeScope)
-        }
+        transient.update { it.copy(sessionReadArticleIds = emptySet(), timelinePageLimit = TIMELINE_PAGE_SIZE) }
     }
 
-    private fun hydrateScopeOnDemand(scope: TimelineScope) {
-        viewModelScope.launch {
-            val allFeeds = database.getFeedsWithUnreadCounts()
-            val acctFilter = transient.value.activeAccountId
-            val scopedFeeds = if (acctFilter != null) allFeeds.filter { it.accountId == acctFilter } else allFeeds
-            val targetFeeds = when (scope) {
-                is TimelineScope.Feed -> scopedFeeds.filter { it.id == scope.feedId && it.unreadCount > 0 }
-                is TimelineScope.Folder -> scopedFeeds.filter {
-                    it.folderTitle.equals(scope.folderName, ignoreCase = true) && it.unreadCount > 0
+    /**
+     * Folder / Feed timelines of a Miniflux account: if the server counter says there are more
+     * unread entries than this device stores, download them now (page by page, so the list fills
+     * in while it loads). The global sync only pulls the newest 2,500 unread across all feeds.
+     */
+    private fun hydrateScopeOnDemand(scope: TimelineScope, force: Boolean = false) {
+        if (scope !is TimelineScope.Feed && scope !is TimelineScope.Folder) return
+        // Decide synchronously (main thread) so two quick taps never start two downloads.
+        val acctFilter = uiState.value.activeAccountId ?: transient.value.activeAccountId
+        val key = acctFilter to scope
+        val running = hydrationJob
+        if (running?.isActive == true) {
+            if (hydrationJobKey == key) return
+            running.cancel()
+        }
+        hydrationJobKey = key
+        hydrationJob = viewModelScope.launch {
+            try {
+                val allFeeds = withContext(Dispatchers.IO) { database.getFeedsWithUnreadCounts() }
+                val scopedFeeds = if (acctFilter != null) allFeeds.filter { it.accountId == acctFilter } else allFeeds
+                val now = System.currentTimeMillis()
+                val targetFeeds = when (scope) {
+                    is TimelineScope.Feed -> scopedFeeds.filter { it.id == scope.feedId }
+                    is TimelineScope.Folder -> scopedFeeds.filter { it.folderTitle.equals(scope.folderName, ignoreCase = true) }
+                }.filter { it.hasUndownloadedUnread }
+                    // A feed whose last download finished but stayed incomplete (over the cap, or the
+                    // server set changed mid-way) is not downloaded again on every visit; Retry forces it.
+                    .filter { force || now - (hydrationFinishedAtMs[it.id] ?: 0L) > HYDRATION_COOLDOWN_MS }
+                if (targetFeeds.isEmpty()) return@launch
+
+                transient.update { it.copy(hydratingScope = scope) }
+                val result = runCatching { syncCoordinator.hydrateMinifluxFeedsOnDemand(targetFeeds) }
+                result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                val failed = result.isFailure || (result.getOrNull()?.failedFeeds ?: 0) > 0
+                if (!failed) {
+                    val doneAt = System.currentTimeMillis()
+                    targetFeeds.forEach { hydrationFinishedAtMs[it.id] = doneAt }
                 }
-                else -> emptyList()
-            }
-            if (targetFeeds.isNotEmpty()) {
-                syncCoordinator.hydrateMinifluxFeedsOnDemand(targetFeeds)
+                transient.update {
+                    it.copy(
+                        hydrationFailedScope = when {
+                            failed -> scope
+                            it.hydrationFailedScope == scope -> null
+                            else -> it.hydrationFailedScope
+                        }
+                    )
+                }
+            } finally {
+                transient.update { if (it.hydratingScope == scope) it.copy(hydratingScope = null) else it }
             }
         }
     }
@@ -924,7 +1082,8 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         transient.update {
             it.copy(
                 bottomFilter = filter,
-                sessionReadArticleIds = emptySet()
+                sessionReadArticleIds = emptySet(),
+                timelinePageLimit = TIMELINE_PAGE_SIZE
             )
         }
     }
@@ -953,7 +1112,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setSearchQuery(query: String) {
-        transient.update { it.copy(searchQuery = query) }
+        transient.update { it.copy(searchQuery = query, timelinePageLimit = TIMELINE_PAGE_SIZE) }
     }
 
     fun clearStatusMessage() {
@@ -1071,25 +1230,50 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun markScopeRead(scope: TimelineScope, visibleArticles: List<ArticleItem>) {
+    /**
+     * "Mark All as Read" for the current timeline: every unread row of the view in SQLite (not only
+     * the loaded page), plus — for a whole Miniflux Folder / Feed without a search — the server's
+     * own mark-all, which also covers entries this device never downloaded.
+     */
+    fun markScopeRead(scope: TimelineScope) {
+        val st = uiState.value
+        val tr = transient.value
+        val accountId = st.activeAccountId
+        // A download still running would write its next page back as unread after this mark-all.
+        val runningHydration = hydrationJob
         viewModelScope.launch(Dispatchers.IO) {
-            val unreadList = visibleArticles.filter { it.isUnread }
-            if (unreadList.isNotEmpty()) {
-                database.markArticlesReadBatch(unreadList)
-                unreadList.map { it.accountId }.distinct().forEach(::flushPendingAsync)
-            }
-            val allFeeds = database.getFeedsWithUnreadCounts()
-            val scopeFeeds = when (scope) {
-                is TimelineScope.Feed -> allFeeds.filter { it.id == scope.feedId && it.unreadCount > 0 }
-                is TimelineScope.Folder -> allFeeds.filter {
-                    it.folderTitle.equals(scope.folderName, ignoreCase = true) && it.unreadCount > 0
+            runningHydration?.cancelAndJoin()
+            val q = buildTimelineQuery(scope, tr, accountId, preferencesStore.state.value)
+            val touched = database.markTimelineScopeRead(q)
+            var serverFailures = 0
+            val wholeScope = tr.searchQuery.isBlank() && tr.bottomFilter != FeedFilter.STARRED
+            val scopeFeeds = if (wholeScope) {
+                val allFeeds = database.getFeedsWithUnreadCounts()
+                    .filter { (accountId == null || it.accountId == accountId) && it.unreadCount > 0 }
+                when (scope) {
+                    TimelineScope.AllUnread, TimelineScope.AllItems -> allFeeds
+                    is TimelineScope.Feed -> allFeeds.filter { it.id == scope.feedId }
+                    is TimelineScope.Folder -> allFeeds.filter { it.folderTitle.equals(scope.folderName, ignoreCase = true) }
+                    else -> emptyList()
                 }
-                else -> emptyList()
+            } else {
+                emptyList()
             }
             if (scopeFeeds.isNotEmpty()) {
-                syncCoordinator.markMinifluxFeedsAllReadOnServer(scopeFeeds)
+                // Flushes the queued per-entry changes first, then asks the server to mark each feed
+                // read, which also covers entries this device never downloaded.
+                serverFailures = syncCoordinator.markMinifluxFeedsAllReadOnServer(scopeFeeds)
             }
-            transient.update { it.copy(statusMessage = "Marked as read") }
+            touched.forEach(::flushPendingAsync)
+            transient.update {
+                it.copy(
+                    statusMessage = when (serverFailures) {
+                        0 -> "Marked all as read"
+                        1 -> "Marked read on this device · 1 feed wasn't updated on the server"
+                        else -> "Marked read on this device · $serverFailures feeds weren't updated on the server"
+                    }
+                )
+            }
         }
     }
 
@@ -1484,5 +1668,11 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 it.copy(statusMessage = "请开启“允许来自此来源的应用”后重试")
             }
         }
+    }
+
+    companion object {
+        /** Rows per timeline page; scrolling near the end loads the next page from SQLite. */
+        const val TIMELINE_PAGE_SIZE = 300
+        private const val HYDRATION_COOLDOWN_MS = 10 * 60 * 1000L
     }
 }

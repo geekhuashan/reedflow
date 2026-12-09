@@ -11,6 +11,7 @@ import app.huashan.reedflow.model.FeedSubscription
 import app.huashan.reedflow.model.MinifluxAuthMode
 import app.huashan.reedflow.model.PendingSyncOperation
 import app.huashan.reedflow.model.SyncAccount
+import app.huashan.reedflow.sync.ReadwiseSyncClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -112,6 +113,7 @@ class ReedFlowDatabase(context: Context) :
         db.execSQL("CREATE INDEX idx_entries_published ON entries(published_ms DESC)")
         db.execSQL("CREATE INDEX idx_entries_unread ON entries(is_unread, published_ms DESC)")
         db.execSQL("CREATE INDEX idx_entries_starred ON entries(is_starred, published_ms DESC)")
+        TIMELINE_INDEX_SQL.forEach(db::execSQL)
 
         db.execSQL(
             """
@@ -141,6 +143,9 @@ class ReedFlowDatabase(context: Context) :
             runCatching {
                 db.execSQL("ALTER TABLE entries ADD COLUMN tags_text TEXT NOT NULL DEFAULT ''")
             }
+        }
+        if (oldVersion < 4) {
+            TIMELINE_INDEX_SQL.forEach { stmt -> runCatching { db.execSQL(stmt) } }
         }
     }
 
@@ -269,7 +274,9 @@ class ReedFlowDatabase(context: Context) :
             """
             SELECT f.id, f.account_id, f.remote_id, f.folder_title, f.title, f.feed_url, f.site_url, f.icon_url,
                    COALESCE(SUM(CASE WHEN e.is_unread = 1 THEN 1 ELSE 0 END), 0) AS unread_cnt,
-                   f.server_unread_count
+                   f.server_unread_count,
+                   COUNT(e.id) AS total_cnt,
+                   COALESCE(SUM(CASE WHEN e.is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_cnt
             FROM feeds f
             LEFT JOIN entries e ON e.feed_id = f.id
             GROUP BY f.id
@@ -289,11 +296,221 @@ class ReedFlowDatabase(context: Context) :
                     feedUrl = c.getString(5),
                     siteUrl = c.getString(6),
                     iconUrl = c.getString(7),
-                    unreadCount = if (serverUnread >= 0) maxOf(serverUnread, localUnread) else localUnread
+                    unreadCount = if (serverUnread >= 0) maxOf(serverUnread, localUnread) else localUnread,
+                    localUnreadCount = localUnread,
+                    serverUnreadCount = serverUnread,
+                    totalCount = c.getInt(10),
+                    starredCount = c.getInt(11)
                 )
             }
         }
         return out
+    }
+
+    /**
+     * One page of a timeline, filtered, searched and sorted inside SQLite. Uses the lightweight
+     * projection (no multi-megabyte `content_html`) so large folders never overflow CursorWindow.
+     */
+    fun getTimelineArticles(query: TimelineQuery, limit: Int): List<ArticleItem> {
+        val sql = TimelineSqlBuilder.build(query)
+        val out = ArrayList<ArticleItem>(limit.coerceIn(16, 1024))
+        readableDatabase.rawQuery(
+            """
+            SELECT $LIGHT_ARTICLE_COLUMNS
+            FROM entries e
+            JOIN feeds f ON f.id = e.feed_id
+            WHERE ${sql.whereClause}
+            ORDER BY ${sql.orderClause}
+            LIMIT ${limit.coerceAtLeast(1)}
+            """.trimIndent(),
+            sql.args.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) out += readLightArticle(c)
+        }
+        return out
+    }
+
+    /**
+     * Number of rows the timeline would show without a page LIMIT, or with [onlyUnread] the number
+     * of unread rows in that view (what "Mark All as Read" would touch).
+     */
+    fun countTimelineArticles(query: TimelineQuery, onlyUnread: Boolean = false): Int {
+        val sql = TimelineSqlBuilder.build(query, onlyUnread)
+        return readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE ${sql.whereClause}",
+            sql.args.toTypedArray()
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
+    /**
+     * Marks every unread row of the current view as read (not only the rows loaded on screen) and
+     * queues the remote sync. Returns the ids of the accounts that need a pending-queue flush.
+     */
+    fun markTimelineScopeRead(query: TimelineQuery): Set<Long> {
+        val sql = TimelineSqlBuilder.build(query.copy(sessionReadIds = emptySet()), onlyUnread = true)
+        data class Row(val id: Long, val accountId: Long, val remoteId: String, val feedId: Long)
+        val rows = ArrayList<Row>()
+        readableDatabase.rawQuery(
+            """
+            SELECT e.id, e.account_id, e.remote_id, e.feed_id
+            FROM entries e
+            JOIN feeds f ON f.id = e.feed_id
+            WHERE ${sql.whereClause}
+            """.trimIndent(),
+            sql.args.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) rows += Row(c.getLong(0), c.getLong(1), c.getString(2), c.getLong(3))
+        }
+        if (rows.isEmpty()) return emptySet()
+
+        val db = writableDatabase
+        val cv = ContentValues().apply { put("is_unread", 0) }
+        val touchedAccounts = LinkedHashSet<Long>()
+        val decrementsByFeed = HashMap<Long, Int>()
+        db.beginTransaction()
+        try {
+            for (row in rows) {
+                recordLocalMutation(row.accountId, row.remoteId)
+                if (db.update("entries", cv, "id = ? AND is_unread = 1", arrayOf(row.id.toString())) > 0) {
+                    decrementsByFeed.merge(row.feedId, 1, Int::plus)
+                    enqueueIfCloudAccountInTx(db, row.accountId, row.remoteId, PendingSyncOperation.MARK_READ)
+                    touchedAccounts += row.accountId
+                }
+            }
+            for ((feedId, n) in decrementsByFeed) {
+                db.execSQL(
+                    "UPDATE feeds SET server_unread_count = MAX(0, server_unread_count - ?) WHERE id = ? AND server_unread_count >= 0",
+                    arrayOf<Any>(n, feedId)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpRevision()
+        return touchedAccounts
+    }
+
+    /** (tags_text, isUnread, isStarred) for every tagged row of an account — used for tag badges. */
+    /**
+     * Readwise: document id → its local queue title ("Inbox", "Later", "Shortlist", "Archive"), or
+     * "Feed" for documents of the RSS feed stream. Used to decide what "mark read" means on Readwise.
+     */
+    fun getReadwiseDocQueues(accountId: Long, remoteIds: Collection<String>): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (chunk in remoteIds.distinct().chunked(400)) {
+            val marks = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                """
+                SELECT e.remote_id, f.folder_title, f.title FROM entries e
+                JOIN feeds f ON f.id = e.feed_id
+                WHERE e.account_id = ? AND e.remote_id IN ($marks)
+                """.trimIndent(),
+                arrayOf(accountId.toString()) + chunk.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out[c.getString(0)] = if (c.getString(1) == "Feed") "Feed" else c.getString(2)
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Readwise: after Readwise confirmed a move (e.g. read → "archive"), move the local Library
+     * copies to the matching queue row of the same category right away instead of waiting for the
+     * next sync. Feed-stream documents and unknown queues are left for the sync to place.
+     */
+    fun moveReadwiseEntriesToLocations(accountId: Long, movedTo: Map<String, String>) {
+        if (movedTo.isEmpty()) return
+        val db = writableDatabase
+        var changed = 0
+        db.beginTransaction()
+        try {
+            for ((remoteId, location) in movedTo) {
+                if (location == "feed") continue
+                val queueTitle = ReadwiseSyncClient.mapLocationToQueueTitle(location)
+                // Target: the Library queue row with that title in the document's own category.
+                db.compileStatement(
+                    """
+                    UPDATE entries SET feed_id = (
+                        SELECT t.id FROM feeds t, feeds cur
+                        WHERE cur.id = entries.feed_id AND t.account_id = entries.account_id
+                          AND t.folder_title = cur.folder_title AND t.title = ? COLLATE NOCASE
+                          AND t.remote_id LIKE 'rw2:lib:%'
+                        ORDER BY t.id LIMIT 1
+                    )
+                    WHERE account_id = ? AND remote_id = ?
+                      AND (SELECT folder_title FROM feeds WHERE id = entries.feed_id) != 'Feed'
+                      AND EXISTS (
+                        SELECT 1 FROM feeds t, feeds cur
+                        WHERE cur.id = entries.feed_id AND t.account_id = entries.account_id
+                          AND t.folder_title = cur.folder_title AND t.title = ? COLLATE NOCASE
+                          AND t.remote_id LIKE 'rw2:lib:%' AND t.id != entries.feed_id
+                      )
+                    """.trimIndent()
+                ).use { st ->
+                    st.bindString(1, queueTitle)
+                    st.bindLong(2, accountId)
+                    st.bindString(3, remoteId)
+                    st.bindString(4, queueTitle)
+                    changed += st.executeUpdateDelete()
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (changed > 0) bumpRevision()
+    }
+
+    fun getTaggedEntryFlags(accountId: Long): List<Triple<String, Boolean, Boolean>> {
+        val out = ArrayList<Triple<String, Boolean, Boolean>>()
+        readableDatabase.rawQuery(
+            "SELECT tags_text, is_unread, is_starred FROM entries WHERE account_id = ? AND tags_text != ''",
+            arrayOf(accountId.toString())
+        ).use { c ->
+            while (c.moveToNext()) out += Triple(c.getString(0), c.getInt(1) != 0, c.getInt(2) != 0)
+        }
+        return out
+    }
+
+    /**
+     * After downloading a feed's COMPLETE server-side unread set, rows still unread locally but
+     * absent from that set were read elsewhere (Mac/iPhone) — mark them read so counts stop drifting.
+     */
+    fun reconcileFeedUnreadIds(accountId: Long, feedId: Long, serverUnreadRemoteIds: Set<String>) {
+        val db = writableDatabase
+        val pendingRemoteIds = db.rawQuery(
+            "SELECT DISTINCT entry_remote_id FROM pending_actions WHERE account_id = ?",
+            arrayOf(accountId.toString())
+        ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+        val staleIds = ArrayList<Long>()
+        val nowMs = System.currentTimeMillis()
+        db.rawQuery(
+            "SELECT id, remote_id FROM entries WHERE account_id = ? AND feed_id = ? AND is_unread = 1",
+            arrayOf(accountId.toString(), feedId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val remoteId = c.getString(1)
+                if (remoteId !in serverUnreadRemoteIds &&
+                    remoteId !in pendingRemoteIds &&
+                    !isProtectedByRecentLocalMutation(accountId, remoteId, nowMs)
+                ) {
+                    staleIds += c.getLong(0)
+                }
+            }
+        }
+        if (staleIds.isEmpty()) return
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply { put("is_unread", 0) }
+            for (id in staleIds) db.update("entries", cv, "id = ?", arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bumpRevision()
     }
 
     /**
@@ -501,76 +718,46 @@ class ReedFlowDatabase(context: Context) :
         bumpRevision()
     }
 
-    /**
-     * Lightweight timeline projection: NEVER loads multi-megabyte `content_html` or `full_content_html`
-     * across 2,500 rows, preventing Android's 2MB `CursorWindowAllocationException` and cutting
-     * memory usage by ~80x during timeline scrolling and live sync.
-     */
-    fun getArticles(limit: Int = 500, oldestFirst: Boolean = false): List<ArticleItem> {
-        val out = ArrayList<ArticleItem>(limit.coerceAtMost(2500))
-        val orderClause = if (oldestFirst) {
-            "e.published_ms ASC, e.id ASC"
+    private fun readLightArticle(c: android.database.Cursor): ArticleItem {
+        val articleUrl = c.getString(9)
+        val storedThumb = c.getString(13)?.takeIf { it.isNotBlank() }
+        val pubSite = c.getString(19).orEmpty()
+        val rawTags = c.getString(20).orEmpty()
+        val feedRemoteId = c.getString(21).orEmpty()
+        val baseFeedIcon = c.getString(5).orEmpty()
+        val effectiveFeedIcon = if (feedRemoteId.startsWith("rw2:lib:") && articleUrl.startsWith("http")) {
+            app.huashan.reedflow.sync.MinifluxSyncClient.deriveOriginFaviconUrl(articleUrl)
         } else {
-            "e.published_ms DESC, e.id DESC"
+            baseFeedIcon
         }
-        readableDatabase.rawQuery(
-            """
-            SELECT e.id, e.account_id, e.remote_id, e.feed_id, f.title, f.icon_url, f.folder_title,
-                   e.title, e.author, e.article_url, e.summary,
-                   CASE WHEN e.content_html LIKE '<!--rw-summary-->%' THEN '<!--rw-summary-->' ELSE '' END,
-                   CASE WHEN e.full_content_html IS NOT NULL AND length(e.full_content_html) > 0 THEN '1' ELSE NULL END,
-                   e.thumbnail_url, e.published_ms, e.changed_at, e.reading_minutes, e.is_unread, e.is_starred,
-                   e.publisher_site, e.tags_text, f.remote_id
-            FROM entries e
-            JOIN feeds f ON f.id = e.feed_id
-            ORDER BY $orderClause
-            LIMIT ?
-            """.trimIndent(),
-            arrayOf(limit.toString())
-        ).use { c ->
-            while (c.moveToNext()) {
-                val articleUrl = c.getString(9)
-                val storedThumb = c.getString(13)?.takeIf { it.isNotBlank() }
-                val pubSite = c.getString(19).orEmpty()
-                val rawTags = c.getString(20).orEmpty()
-                val feedRemoteId = c.getString(21).orEmpty()
-                val baseFeedIcon = c.getString(5).orEmpty()
-                val effectiveFeedIcon = if (feedRemoteId.startsWith("rw2:lib:") && articleUrl.startsWith("http")) {
-                    app.huashan.reedflow.sync.MinifluxSyncClient.deriveOriginFaviconUrl(articleUrl)
-                } else {
-                    baseFeedIcon
-                }
-                val parsedTags = if (rawTags.isBlank()) {
-                    emptyList()
-                } else {
-                    rawTags.split('\t').filter { it.isNotBlank() }
-                }
-                out += ArticleItem(
-                    id = c.getLong(0),
-                    accountId = c.getLong(1),
-                    remoteId = c.getString(2),
-                    feedId = c.getLong(3),
-                    feedTitle = c.getString(4),
-                    feedIconUrl = effectiveFeedIcon,
-                    folderTitle = c.getString(6),
-                    title = c.getString(7),
-                    author = c.getString(8),
-                    articleUrl = articleUrl,
-                    summary = c.getString(10),
-                    contentHtml = c.getString(11).orEmpty(),
-                    fullContentHtml = c.getString(12),
-                    thumbnailUrl = storedThumb,
-                    publishedEpochMs = c.getLong(14),
-                    changedAt = c.getString(15),
-                    readingMinutes = c.getInt(16),
-                    isUnread = c.getInt(17) != 0,
-                    isStarred = c.getInt(18) != 0,
-                    publisherSite = pubSite,
-                    tags = parsedTags
-                )
-            }
+        val parsedTags = if (rawTags.isBlank()) {
+            emptyList()
+        } else {
+            rawTags.split('\t').filter { it.isNotBlank() }
         }
-        return out
+        return ArticleItem(
+            id = c.getLong(0),
+            accountId = c.getLong(1),
+            remoteId = c.getString(2),
+            feedId = c.getLong(3),
+            feedTitle = c.getString(4),
+            feedIconUrl = effectiveFeedIcon,
+            folderTitle = c.getString(6),
+            title = c.getString(7),
+            author = c.getString(8),
+            articleUrl = articleUrl,
+            summary = c.getString(10).orEmpty(),
+            contentHtml = c.getString(11).orEmpty(),
+            fullContentHtml = c.getString(12),
+            thumbnailUrl = storedThumb,
+            publishedEpochMs = c.getLong(14),
+            changedAt = c.getString(15),
+            readingMinutes = c.getInt(16),
+            isUnread = c.getInt(17) != 0,
+            isStarred = c.getInt(18) != 0,
+            publisherSite = pubSite,
+            tags = parsedTags
+        )
     }
 
     /**
@@ -694,6 +881,15 @@ class ReedFlowDatabase(context: Context) :
                 if (unread) PendingSyncOperation.MARK_UNREAD else PendingSyncOperation.MARK_READ
             )
         }
+        bumpRevision()
+    }
+
+    fun setFeedServerUnreadCount(feedId: Long, count: Int) {
+        if (count < 0) return
+        writableDatabase.execSQL(
+            "UPDATE feeds SET server_unread_count = ? WHERE id = ?",
+            arrayOf<Any>(count, feedId)
+        )
         bumpRevision()
     }
 
@@ -993,7 +1189,30 @@ class ReedFlowDatabase(context: Context) :
     }
 
     companion object {
-        private const val SCHEMA_VERSION = 3
+        private const val SCHEMA_VERSION = 4
+
+        /**
+         * Timeline row projection. Never selects the multi-megabyte `content_html` /
+         * `full_content_html` bodies (only small markers) and caps the summary preview, so paging
+         * through thousands of rows stays far below Android's 2 MB CursorWindow.
+         */
+        internal const val LIGHT_ARTICLE_COLUMNS = """
+            e.id, e.account_id, e.remote_id, e.feed_id, f.title, f.icon_url, f.folder_title,
+            e.title, e.author, e.article_url, substr(e.summary, 1, 600),
+            CASE WHEN e.content_html LIKE '<!--rw-summary-->%' THEN '<!--rw-summary-->' ELSE '' END,
+            CASE WHEN e.full_content_html IS NOT NULL AND length(e.full_content_html) > 0 THEN '1' ELSE NULL END,
+            e.thumbnail_url, e.published_ms, e.changed_at, e.reading_minutes, e.is_unread, e.is_starred,
+            e.publisher_site, e.tags_text, f.remote_id
+        """
+
+        /** Indexes for per-account / per-feed timelines and the directory's per-feed counters. */
+        internal val TIMELINE_INDEX_SQL = listOf(
+            // Covers the directory's per-feed unread / starred / total counters without row reads.
+            "CREATE INDEX IF NOT EXISTS idx_entries_feed_counts ON entries(feed_id, is_unread, is_starred)",
+            // Feed and account timelines walk these in published order and stop at the page LIMIT.
+            "CREATE INDEX IF NOT EXISTS idx_entries_feed_time ON entries(feed_id, published_ms)",
+            "CREATE INDEX IF NOT EXISTS idx_entries_account_time ON entries(account_id, published_ms)"
+        )
 
         /**
          * Pure helper for testing Miniflux / server-crawler full-text enrichment refresh behavior.

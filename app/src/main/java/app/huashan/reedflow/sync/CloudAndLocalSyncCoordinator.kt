@@ -10,6 +10,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.huashan.reedflow.data.CredentialVault
 import app.huashan.reedflow.data.PreferencesStore
+import app.huashan.reedflow.data.PendingSyncRecord
 import app.huashan.reedflow.data.ReedFlowDatabase
 import app.huashan.reedflow.engine.FeedAndOpmlParser
 import app.huashan.reedflow.engine.HtmlArticleParser
@@ -19,11 +20,16 @@ import app.huashan.reedflow.model.DiscoveredFeedCandidate
 import app.huashan.reedflow.model.MinifluxAuthMode
 import app.huashan.reedflow.model.PendingSyncOperation
 import app.huashan.reedflow.model.SyncAccount
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.Credentials
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -53,6 +59,11 @@ class CloudAndLocalSyncCoordinator(
             var totalSyncedFeeds = 0
 
             for (account in accounts) {
+                // Queued read / star changes go out first, through the same per-account lock as
+                // every other flush, so a sync and a tap never push the same rows twice.
+                if (account.provider != AccountProvider.LOCAL) {
+                    runCatching { flushAccountPendingQueue(account.id) }
+                }
                 when (account.provider) {
                     AccountProvider.LOCAL -> {
                         totalSyncedFeeds += syncLocalFeeds(account.id, prefs.syncChangedContent)
@@ -171,6 +182,7 @@ class CloudAndLocalSyncCoordinator(
                         feedUrl = candidate.feedUrl,
                         folderTitle = folderTitle
                     )
+                    runCatching { flushAccountPendingQueue(minifluxAccount.id) }
                     syncMinifluxAccount(
                         minifluxAccount,
                         cred,
@@ -260,6 +272,7 @@ class CloudAndLocalSyncCoordinator(
             )
             vault.saveAccountCredential(accountId, credentialValue)
             val acct = database.getAccounts().first { it.id == accountId }
+            runCatching { flushAccountPendingQueue(accountId) }
             syncMinifluxAccount(acct, credentialValue, preferencesStore.state.value.syncChangedContent)
             database.updateAccountSyncTimestamp(accountId)
             verifiedUser
@@ -289,6 +302,7 @@ class CloudAndLocalSyncCoordinator(
             )
             vault.saveAccountCredential(accountId, credentialValue)
             val acct = database.getAccounts().first { it.id == accountId }
+            runCatching { flushAccountPendingQueue(accountId) }
             syncFeedbinAccount(acct, credentialValue, preferencesStore.state.value.syncChangedContent)
             database.updateAccountSyncTimestamp(accountId)
         }
@@ -317,6 +331,7 @@ class CloudAndLocalSyncCoordinator(
             )
             vault.saveAccountCredential(accountId, oauthAccessToken.trim())
             val acct = database.getAccounts().first { it.id == accountId }
+            runCatching { flushAccountPendingQueue(accountId) }
             syncInoreaderAccount(acct, oauthAccessToken.trim(), preferencesStore.state.value.syncChangedContent)
             database.updateAccountSyncTimestamp(accountId)
             userEmail
@@ -338,6 +353,7 @@ class CloudAndLocalSyncCoordinator(
             )
             vault.saveAccountCredential(accountId, cleanToken)
             val acct = database.getAccounts().first { it.id == accountId }
+            runCatching { flushAccountPendingQueue(accountId) }
             val count = syncReadwiseAccount(
                 account = acct.copy(lastSyncedEpochMs = 0L),
                 accessToken = cleanToken,
@@ -378,12 +394,21 @@ class CloudAndLocalSyncCoordinator(
             }
         }
 
+    /** One flush per account at a time, so two callers never push the same pending rows twice. */
+    private val pendingFlushLocks = ConcurrentHashMap<Long, Mutex>()
+
     suspend fun flushAccountPendingQueue(accountId: Long) = withContext(Dispatchers.IO) {
-        val account = database.getAccounts().firstOrNull { it.id == accountId } ?: return@withContext
+        pendingFlushLocks.computeIfAbsent(accountId) { Mutex() }.withLock {
+            flushAccountPendingQueueLocked(accountId)
+        }
+    }
+
+    private suspend fun flushAccountPendingQueueLocked(accountId: Long) {
+        val account = database.getAccounts().firstOrNull { it.id == accountId } ?: return
         val cred = vault.readAccountCredential(accountId).orEmpty()
-        if (cred.isBlank()) return@withContext
+        if (cred.isBlank()) return
         val pending = database.getPendingActions(accountId)
-        if (pending.isEmpty()) return@withContext
+        if (pending.isEmpty()) return
 
         when (account.provider) {
             AccountProvider.MINIFLUX -> {
@@ -404,14 +429,7 @@ class CloudAndLocalSyncCoordinator(
                 val done = pushInoreaderPending(account, cred, pending)
                 database.deletePendingActions(done)
             }
-            AccountProvider.READWISE -> {
-                val done = readwiseClient.pushPendingActions(
-                    rawToken = cred,
-                    actions = pending,
-                    archiveOnMarkRead = preferencesStore.state.value.archiveReadwiseOnMarkRead
-                )
-                database.deletePendingActions(done)
-            }
+            AccountProvider.READWISE -> pushReadwisePending(account.id, cred, pending)
             AccountProvider.LOCAL -> Unit
         }
     }
@@ -467,18 +485,7 @@ class CloudAndLocalSyncCoordinator(
         credentialValue: String,
         syncChangedContent: Boolean
     ): Int {
-        // 1. Flush any local offline read/star actions first
-        val pending = database.getPendingActions(account.id)
-        if (pending.isNotEmpty()) {
-            val doneIds = minifluxClient.pushPendingActions(
-                account.serverUrl,
-                account.authMode,
-                account.username,
-                credentialValue,
-                pending
-            )
-            database.deletePendingActions(doneIds)
-        }
+        // 1. Pending read/star actions were pushed by syncAllEnabledAccounts (under the account lock).
 
         // 2. Pull authoritative snapshot from Miniflux REST API v1
         val snapshot = minifluxClient.syncSnapshot(
@@ -530,37 +537,51 @@ class CloudAndLocalSyncCoordinator(
         return snapshot.feeds.size
     }
 
+    data class ScopeHydrationResult(val downloaded: Int, val failedFeeds: Int)
+
     /**
-     * Hydrates unread entries on demand for a specific Feed or Folder when its authoritative
-     * Miniflux `/v1/feeds/counters` unread count exceeds the globally paged window.
+     * Opening a Folder / Feed whose server-side unread counter is larger than what is stored on the
+     * device downloads that feed's whole unread set (paged, written to SQLite page by page so the
+     * timeline fills in progressively), then reconciles rows that were read on another device.
+     * Feeds whose local rows already cover the server counter are skipped.
      */
-    suspend fun hydrateMinifluxFeedsOnDemand(targetFeeds: List<app.huashan.reedflow.model.FeedSubscription>) =
-        withContext(Dispatchers.IO) {
-            if (targetFeeds.isEmpty()) return@withContext
-            val syncedAccountIds = targetFeeds.map { it.accountId }.distinct()
-            for (acctId in syncedAccountIds) {
-                runCatching { flushAccountPendingQueue(acctId) }
-            }
-            val accountsById = database.getAccounts().associateBy { it.id }
-            val currentPrefs = preferencesStore.state.value
-            val syncChanged = currentPrefs.syncChangedContent
-            val oldestFirst = currentPrefs.articleSortOrder == app.huashan.reedflow.model.ArticleSortOrder.OLDEST_FIRST
-            for (feed in targetFeeds.take(12)) {
-                val acct = accountsById[feed.accountId] ?: continue
-                if (acct.provider != AccountProvider.MINIFLUX || !acct.isEnabled) continue
-                val cred = vault.readAccountCredential(acct.id).orEmpty()
-                if (cred.isBlank()) continue
-                runCatching {
-                    val entries = minifluxClient.fetchFeedUnreadEntries(
-                        serverUrl = acct.serverUrl,
-                        authMode = acct.authMode,
-                        username = acct.username,
-                        credentialValue = cred,
-                        feedRemoteId = feed.remoteId,
-                        limit = 200,
-                        oldestFirst = oldestFirst
-                    )
-                    val records = entries.map { entry ->
+    suspend fun hydrateMinifluxFeedsOnDemand(
+        targetFeeds: List<app.huashan.reedflow.model.FeedSubscription>,
+        maxEntriesPerFeed: Int = 3000
+    ): ScopeHydrationResult = withContext(Dispatchers.IO) {
+        val needing = targetFeeds.filter { it.hasUndownloadedUnread }
+        if (needing.isEmpty()) return@withContext ScopeHydrationResult(0, 0)
+        for (acctId in needing.map { it.accountId }.distinct()) {
+            runCatching { flushAccountPendingQueue(acctId) }
+        }
+        val accountsById = database.getAccounts().associateBy { it.id }
+        val currentPrefs = preferencesStore.state.value
+        val syncChanged = currentPrefs.syncChangedContent
+        val oldestFirst = currentPrefs.articleSortOrder == app.huashan.reedflow.model.ArticleSortOrder.OLDEST_FIRST
+        var downloaded = 0
+        var failed = 0
+        // Cancelled when the user leaves for another scope or marks everything read: no page may be
+        // written after that, or it would bring back rows that were just marked read.
+        val job = coroutineContext
+        // Largest gaps first so the folder's busiest feeds appear soonest.
+        for (feed in needing.sortedByDescending { it.serverUnreadCount - it.localUnreadCount }) {
+            job.ensureActive()
+            val acct = accountsById[feed.accountId] ?: continue
+            if (acct.provider != AccountProvider.MINIFLUX || !acct.isEnabled) continue
+            val cred = vault.readAccountCredential(acct.id).orEmpty()
+            if (cred.isBlank()) continue
+            val outcome = runCatching {
+                minifluxClient.fetchAllFeedUnreadEntries(
+                    serverUrl = acct.serverUrl,
+                    authMode = acct.authMode,
+                    username = acct.username,
+                    credentialValue = cred,
+                    feedRemoteId = feed.remoteId,
+                    maxEntries = maxEntriesPerFeed,
+                    oldestFirst = oldestFirst
+                ) { page ->
+                    job.ensureActive()
+                    val records = page.map { entry ->
                         ReedFlowDatabase.IncomingEntryRecord(
                             remoteId = entry.remoteId,
                             feedId = feed.id,
@@ -578,13 +599,27 @@ class CloudAndLocalSyncCoordinator(
                         )
                     }
                     database.upsertEntriesBatch(acct.id, records, syncChanged)
+                    downloaded += records.size
                 }
             }
+            outcome.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            outcome.onSuccess { result ->
+                if (result.complete) {
+                    database.reconcileFeedUnreadIds(acct.id, feed.id, result.remoteIds)
+                    // Refresh the feed's counter too, so a stale counter from the last full sync
+                    // does not trigger this download again on every visit.
+                    database.setFeedServerUnreadCount(feed.id, result.serverTotal)
+                }
+            }.onFailure { failed++ }
         }
+        ScopeHydrationResult(downloaded, failed)
+    }
 
-    suspend fun markMinifluxFeedsAllReadOnServer(targetFeeds: List<app.huashan.reedflow.model.FeedSubscription>) =
+    /** Returns how many Miniflux feeds could NOT be marked read on the server. */
+    suspend fun markMinifluxFeedsAllReadOnServer(targetFeeds: List<app.huashan.reedflow.model.FeedSubscription>): Int =
         withContext(Dispatchers.IO) {
-            if (targetFeeds.isEmpty()) return@withContext
+            if (targetFeeds.isEmpty()) return@withContext 0
+            var failed = 0
             val syncedAccountIds = targetFeeds.map { it.accountId }.distinct()
             for (acctId in syncedAccountIds) {
                 runCatching { flushAccountPendingQueue(acctId) }
@@ -592,20 +627,18 @@ class CloudAndLocalSyncCoordinator(
             val accountsById = database.getAccounts().associateBy { it.id }
             for (feed in targetFeeds) {
                 val acct = accountsById[feed.accountId] ?: continue
-                if (acct.provider != AccountProvider.MINIFLUX || !acct.isEnabled) continue
-                val cred = vault.readAccountCredential(acct.id).orEmpty()
-                if (cred.isBlank()) continue
-                if (minifluxClient.markFeedAllReadOnServer(
-                        acct.serverUrl,
-                        acct.authMode,
-                        acct.username,
-                        cred,
-                        feed.remoteId
-                    )
-                ) {
-                    database.zeroFeedServerUnreadCount(feed.id)
-                }
+                if (acct.provider != AccountProvider.MINIFLUX) continue
+                val cred = if (acct.isEnabled) vault.readAccountCredential(acct.id).orEmpty() else ""
+                val ok = cred.isNotBlank() && minifluxClient.markFeedAllReadOnServer(
+                    acct.serverUrl,
+                    acct.authMode,
+                    acct.username,
+                    cred,
+                    feed.remoteId
+                )
+                if (ok) database.zeroFeedServerUnreadCount(feed.id) else failed++
             }
+            failed
         }
 
     private fun syncFeedbinAccount(
@@ -616,10 +649,6 @@ class CloudAndLocalSyncCoordinator(
         val base = account.serverUrl.ifBlank { "https://api.feedbin.com/v2" }
         val authHeader = Credentials.basic(account.username, credentialValue)
 
-        val pending = database.getPendingActions(account.id)
-        if (pending.isNotEmpty()) {
-            database.deletePendingActions(pushFeedbinPending(account, credentialValue, pending))
-        }
 
         val tagMap = mutableMapOf<Long, String>()
         val tagReq = Request.Builder().url("$base/taggings.json").header("Authorization", authHeader).build()
@@ -745,10 +774,6 @@ class CloudAndLocalSyncCoordinator(
         val base = account.serverUrl.ifBlank { "https://www.inoreader.com/reader/api/0" }
         val authHeader = "Bearer ${oauthToken.trim()}"
 
-        val pending = database.getPendingActions(account.id)
-        if (pending.isNotEmpty()) {
-            database.deletePendingActions(pushInoreaderPending(account, oauthToken, pending))
-        }
 
         val feedIdMap = mutableMapOf<String, Long>()
         val subReq = Request.Builder().url("$base/subscription/list?output=json").header("Authorization", authHeader).build()
@@ -850,20 +875,27 @@ class CloudAndLocalSyncCoordinator(
         return done
     }
 
+    /**
+     * Library documents read in ReedFlow are archived on Readwise (see
+     * [ReadwiseSyncClient.buildDocumentUpdate]); the local copies follow to the Archive row as
+     * soon as Readwise confirms, so they do not wait for the next sync.
+     */
+    private fun pushReadwisePending(accountId: Long, token: String, pending: List<PendingSyncRecord>) {
+        val result = readwiseClient.pushPendingActions(
+            rawToken = token,
+            actions = pending,
+            docQueues = database.getReadwiseDocQueues(accountId, pending.map { it.entryRemoteId }),
+            archiveFeedOnMarkRead = preferencesStore.state.value.archiveReadwiseOnMarkRead
+        )
+        database.deletePendingActions(result.completedIds)
+        database.moveReadwiseEntriesToLocations(accountId, result.movedTo)
+    }
+
     private fun syncReadwiseAccount(
         account: SyncAccount,
         accessToken: String,
         syncChangedContent: Boolean
     ): Int {
-        val pending = database.getPendingActions(account.id)
-        if (pending.isNotEmpty()) {
-            val done = readwiseClient.pushPendingActions(
-                rawToken = accessToken,
-                actions = pending,
-                archiveOnMarkRead = preferencesStore.state.value.archiveReadwiseOnMarkRead
-            )
-            database.deletePendingActions(done)
-        }
 
         // Automatically upgrade v0.1-beta.11 Readwise v1 feed schema (`rw:new:...`) to full Library v2 (`rw2:...`)
         var existingAccountFeeds = database.getFeedsWithUnreadCounts().filter { it.accountId == account.id }

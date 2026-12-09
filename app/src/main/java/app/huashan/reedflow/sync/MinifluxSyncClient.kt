@@ -344,6 +344,65 @@ class MinifluxSyncClient(
         return out
     }
 
+    data class FeedUnreadDownload(
+        /** Remote ids of every unread entry received. Bodies are handed to `onPage` and not kept. */
+        val remoteIds: Set<String>,
+        /** True when every unread entry the server reported for the feed was downloaded. */
+        val complete: Boolean,
+        /** Server-reported unread total for the feed at the end of the download. */
+        val serverTotal: Int = -1
+    )
+
+    /**
+     * Pages through `/v1/feeds/{id}/entries?status=unread` until the feed's whole unread set (up to
+     * [maxEntries]) is local. [onPage] is called after each page so the UI can fill in progressively.
+     */
+    fun fetchAllFeedUnreadEntries(
+        serverUrl: String,
+        authMode: MinifluxAuthMode,
+        username: String,
+        credentialValue: String,
+        feedRemoteId: String,
+        maxEntries: Int,
+        oldestFirst: Boolean = false,
+        pageSize: Int = 250,
+        onPage: (List<MinifluxRemoteEntry>) -> Unit = {}
+    ): FeedUnreadDownload {
+        val base = normalizeBaseUrl(serverUrl)
+        val numericId = feedRemoteId.toLongOrNull() ?: return FeedUnreadDownload(emptySet(), false)
+        val dir = if (oldestFirst) "asc" else "desc"
+        // Only ids are kept across pages: up to 3,000 full HTML bodies would be a real memory risk.
+        val seenIds = HashSet<String>()
+        var offset = 0
+        var firstTotal = -1
+        var lastTotal = -1
+        while (offset < maxEntries) {
+            val pageObj = getJsonObject(
+                url = "$base/v1/feeds/$numericId/entries?status=unread&order=published_at&direction=$dir&limit=$pageSize&offset=$offset",
+                authMode = authMode,
+                username = username,
+                credentialValue = credentialValue
+            )
+            lastTotal = pageObj.optInt("total", 0)
+            if (firstTotal < 0) firstTotal = lastTotal
+            val arr = pageObj.optJSONArray("entries") ?: JSONArray()
+            if (arr.length() == 0) break
+            val page = ArrayList<MinifluxRemoteEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val parsed = parseEntryJson(arr.getJSONObject(i))
+                page += parsed
+                seenIds += parsed.remoteId
+            }
+            onPage(page)
+            offset += arr.length()
+            if (offset >= lastTotal) break
+        }
+        // If the unread set changed while paging (read on another device), offsets may have shifted;
+        // only call the download complete when the totals stayed stable and every entry arrived.
+        val complete = firstTotal >= 0 && firstTotal == lastTotal && seenIds.size >= lastTotal
+        return FeedUnreadDownload(seenIds, complete, lastTotal)
+    }
+
     fun markFeedAllReadOnServer(
         serverUrl: String,
         authMode: MinifluxAuthMode,

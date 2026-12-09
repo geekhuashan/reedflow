@@ -220,64 +220,104 @@ class ReadwiseSyncClient(
         }
     }
 
+    /** Outcome of pushing queued read / star changes to Readwise Reader. */
+    data class PendingPushResult(
+        /** Pending-action row ids that reached Readwise (or no longer apply) and can be deleted. */
+        val completedIds: List<Long>,
+        /** Document id → Reader location it was moved to, so the local copy can follow at once. */
+        val movedTo: Map<String, String>
+    )
+
+    /**
+     * Pushes queued changes. [docQueues] maps each document id to its local queue title
+     * ("Inbox", "Later", "Shortlist", "Archive", or "Feed" for the RSS feed stream); see
+     * [buildDocumentUpdate] for what each change means on Readwise. Uses the bulk endpoint
+     * (50 documents per request) and falls back to one request per document when it fails.
+     */
     fun pushPendingActions(
         rawToken: String,
         actions: List<PendingSyncRecord>,
-        archiveOnMarkRead: Boolean
-    ): List<Long> {
+        docQueues: Map<String, String>,
+        archiveFeedOnMarkRead: Boolean
+    ): PendingPushResult {
         val token = rawToken.trim()
-        if (token.isBlank() || actions.isEmpty()) return emptyList()
+        if (token.isBlank() || actions.isEmpty()) return PendingPushResult(emptyList(), emptyMap())
 
         val completedIds = mutableListOf<Long>()
-        val grouped = actions.groupBy { it.entryRemoteId }
-
-        for ((docId, docActions) in grouped) {
-            if (docId.isBlank()) {
-                completedIds += docActions.map { it.id }
-                continue
+        val movedTo = LinkedHashMap<String, String>()
+        val updates = ArrayList<Triple<String, JSONObject, List<Long>>>()
+        for ((docId, docActions) in actions.groupBy { it.entryRemoteId }) {
+            val payload = if (docId.isBlank()) {
+                null
+            } else {
+                buildDocumentUpdate(
+                    operations = docActions.map { it.operation },
+                    localQueue = docQueues[docId] ?: "Inbox",
+                    archiveFeedOnMarkRead = archiveFeedOnMarkRead
+                )
             }
-            val payload = JSONObject()
-            for (act in docActions) {
-                when (act.operation) {
-                    PendingSyncOperation.MARK_READ -> {
-                        payload.put("seen", true)
-                        if (archiveOnMarkRead) {
-                            payload.put("location", "archive")
-                        }
-                    }
-                    PendingSyncOperation.MARK_UNREAD -> {
-                        payload.put("seen", false)
-                    }
-                    PendingSyncOperation.STAR -> {
-                        payload.put("location", "shortlist")
-                    }
-                    PendingSyncOperation.UNSTAR -> {
-                        if (!payload.has("location")) {
-                            payload.put("location", "later")
-                        }
-                    }
-                }
-            }
-            if (payload.length() == 0) {
+            if (payload == null) {
                 completedIds += docActions.map { it.id }
-                continue
-            }
-
-            val req = Request.Builder()
-                .url("$API_BASE/api/v3/update/$docId/")
-                .header("Authorization", "Token $token")
-                .patch(payload.toString().toRequestBody(JSON_MEDIA))
-                .build()
-            val ok = runCatching {
-                executeWithRateLimitRetry(req).use { resp ->
-                    resp.isSuccessful || resp.code == 404
-                }
-            }.getOrDefault(false)
-            if (ok) {
-                completedIds += docActions.map { it.id }
+            } else {
+                updates += Triple(docId, payload, docActions.map { it.id })
             }
         }
-        return completedIds
+
+        fun recordDone(docId: String, payload: JSONObject, ids: List<Long>) {
+            completedIds += ids
+            payload.optString("location").takeIf { it.isNotBlank() }?.let { movedTo[docId] = it }
+        }
+
+        for (chunk in updates.chunked(BULK_UPDATE_MAX)) {
+            val okIds = bulkUpdate(token, chunk.map { (docId, payload, _) -> docId to payload })
+            for ((docId, payload, ids) in chunk) {
+                if (docId in okIds || updateSingleDocument(token, docId, payload)) {
+                    recordDone(docId, payload, ids)
+                }
+            }
+        }
+        return PendingPushResult(completedIds, movedTo)
+    }
+
+    /** Returns the document ids Readwise confirmed; an empty set when the whole request failed. */
+    private fun bulkUpdate(token: String, items: List<Pair<String, JSONObject>>): Set<String> {
+        if (items.isEmpty()) return emptySet()
+        val arr = JSONArray()
+        for ((docId, payload) in items) {
+            arr.put(JSONObject(payload.toString()).put("id", docId))
+        }
+        val req = Request.Builder()
+            .url("$API_BASE/api/v3/bulk_update/")
+            .header("Authorization", "Token $token")
+            .patch(JSONObject().put("updates", arr).toString().toRequestBody(JSON_MEDIA))
+            .build()
+        return runCatching {
+            executeWithRateLimitRetry(req).use { resp ->
+                if (!resp.isSuccessful) return@use emptySet()
+                val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results")
+                    ?: return@use emptySet()
+                buildSet {
+                    for (i in 0 until results.length()) {
+                        val r = results.optJSONObject(i) ?: continue
+                        if (r.optBoolean("success", false)) add(r.optString("id"))
+                    }
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    private fun updateSingleDocument(token: String, docId: String, payload: JSONObject): Boolean {
+        val req = Request.Builder()
+            .url("$API_BASE/api/v3/update/$docId/")
+            .header("Authorization", "Token $token")
+            .patch(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        return runCatching {
+            executeWithRateLimitRetry(req).use { resp ->
+                // 404: the document is gone from Readwise, nothing left to update.
+                resp.isSuccessful || resp.code == 404
+            }
+        }.getOrDefault(false)
     }
 
     private fun fetchLocationPages(
@@ -341,6 +381,62 @@ class ReadwiseSyncClient(
 
     companion object {
         const val API_BASE = "https://readwise.io"
+        private const val BULK_UPDATE_MAX = 50
+
+        /**
+         * The Readwise update for one document's queued changes, applied in order.
+         *
+         * ReedFlow treats a Library document (Inbox / Later / Shortlist) as unread until it is
+         * archived, so in the Library "read" means "done": MARK_READ moves it to Archive and
+         * MARK_UNREAD moves it back to its queue (Later stays Later, otherwise Inbox). A document
+         * in the RSS Feed stream is only marked seen / unseen, unless [archiveFeedOnMarkRead].
+         * Returns null when nothing needs to be sent.
+         */
+        fun buildDocumentUpdate(
+            operations: List<PendingSyncOperation>,
+            localQueue: String,
+            archiveFeedOnMarkRead: Boolean
+        ): JSONObject? {
+            val isFeedStream = localQueue.equals("Feed", ignoreCase = true)
+            val restoreLocation = when {
+                isFeedStream -> "feed"
+                localQueue.equals("Later", ignoreCase = true) ||
+                    localQueue.equals("Shortlist", ignoreCase = true) -> "later"
+                else -> "new"
+            }
+            val archivesOnRead = !isFeedStream || archiveFeedOnMarkRead
+            var seen: Boolean? = null
+            var location: String? = null
+            // Location before a MARK_READ of this same batch: undoing that read restores it, since
+            // the archive never reached Readwise.
+            var locationBeforeRead: String? = null
+            var readInBatch = false
+            for (op in operations) {
+                when (op) {
+                    PendingSyncOperation.MARK_READ -> {
+                        seen = true
+                        if (archivesOnRead) {
+                            if (!readInBatch) locationBeforeRead = location
+                            location = "archive"
+                        }
+                        readInBatch = true
+                    }
+                    PendingSyncOperation.MARK_UNREAD -> {
+                        seen = false
+                        if (archivesOnRead) {
+                            location = if (readInBatch) locationBeforeRead else restoreLocation
+                        }
+                        readInBatch = false
+                    }
+                    PendingSyncOperation.STAR -> location = "shortlist"
+                    PendingSyncOperation.UNSTAR -> if (location == null) location = "later"
+                }
+            }
+            val payload = JSONObject()
+            seen?.let { payload.put("seen", it) }
+            location?.let { payload.put("location", it) }
+            return payload.takeIf { it.length() > 0 }
+        }
         const val STANDALONE_READWISE_VAULT_SLOT = "readwise_service_token"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 

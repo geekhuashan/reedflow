@@ -331,7 +331,8 @@ fun MonochromeBottomFilterStrip(
     onSelectFilter: (FeedFilter) -> Unit,
     onMarkAllRead: (() -> Unit)? = null,
     onToggleSearch: (() -> Unit)? = null,
-    isSearchActive: Boolean = false
+    isSearchActive: Boolean = false,
+    markAllEnabled: Boolean = true
 ) {
     val palette = LocalReedFlowPalette.current
     Box(
@@ -349,11 +350,11 @@ fun MonochromeBottomFilterStrip(
                     .align(Alignment.CenterStart)
                     .size(44.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onMarkAllRead),
+                    .clickable(enabled = markAllEnabled, onClick = onMarkAllRead),
                 contentAlignment = Alignment.Center
             ) {
                 MonochromeFilledCheckCircleGlyph(
-                    circleTint = palette.secondaryInk,
+                    circleTint = if (markAllEnabled) palette.secondaryInk else palette.mutedInk.copy(alpha = 0.45f),
                     checkTint = backgroundColor,
                     size = 26.dp
                 )
