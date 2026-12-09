@@ -127,7 +127,7 @@ fun SettingsAndSyncScreen(
     onBack: () -> Unit,
     onRefreshNow: () -> Unit,
     onOpenAddAccounts: () -> Unit,
-    onOpenConnectMiniflux: () -> Unit,
+    onOpenConnectMiniflux: (Long?) -> Unit,
     onRemoveAccount: (SyncAccount) -> Unit,
     onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
     onSelectFont: (ReaderFontChoice) -> Unit,
@@ -724,7 +724,7 @@ fun SettingsAndSyncScreen(
                 if (targetAcct.provider == AccountProvider.MINIFLUX) {
                     TextButton(onClick = {
                         accountToManage = null
-                        onOpenConnectMiniflux()
+                        onOpenConnectMiniflux(targetAcct.id)
                     }) {
                         Text("Configure", color = palette.primaryInk)
                     }
@@ -923,6 +923,7 @@ fun AddAndAccountsScreen(
     accounts: List<SyncAccount>,
     existingFolders: List<String>,
     localFeedCount: Int,
+    servicesOnlyMode: Boolean = false,
     isDiscovering: Boolean,
     discoveredCandidate: DiscoveredFeedCandidate?,
     isConnectingAccount: Boolean,
@@ -931,7 +932,7 @@ fun AddAndAccountsScreen(
     onDiscoverUrl: (String) -> Unit,
     onClearDiscovered: () -> Unit,
     onSubscribe: (DiscoveredFeedCandidate, String) -> Unit,
-    onOpenConnectMiniflux: () -> Unit,
+    onOpenConnectMiniflux: (Long?) -> Unit,
     onConnectFeedbin: (String, String, () -> Unit) -> Unit,
     onConnectInoreader: (String, () -> Unit) -> Unit,
     onImportOpmlText: (String) -> Unit,
@@ -1015,142 +1016,148 @@ fun AddAndAccountsScreen(
                 .navigationBarsPadding()
         ) {
             Text(
-                text = "Add & Accounts",
+                text = if (servicesOnlyMode) "Add Service" else "Add & Accounts",
                 style = MaterialTheme.typography.headlineMedium,
                 color = palette.primaryInk
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Subscribe to RSS/Atom/JSON Feed or connect cloud sync",
+                text = if (servicesOnlyMode) {
+                    "Connect multiple RSS services (Miniflux, Feedbin, Inoreader, or Local OPML)"
+                } else {
+                    "Subscribe to RSS/Atom/JSON Feed or connect cloud sync"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.mutedInk
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
+            if (!servicesOnlyMode) {
+                Spacer(modifier = Modifier.height(18.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.inputBg)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BasicTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = palette.primaryInk,
-                        fontSize = 16.sp
-                    ),
-                    cursorBrush = SolidColor(palette.primaryInk),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Search
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onSearch = { onDiscoverUrl(urlInput) }
-                    ),
-                    modifier = Modifier.weight(1f),
-                    decorationBox = { inner ->
-                        if (urlInput.isEmpty()) {
-                            Text(
-                                text = "https://sspai.com/feed or site URL",
-                                fontSize = 16.sp,
-                                color = palette.mutedInk
-                            )
-                        }
-                        inner()
-                    }
-                )
-                if (isDiscovering) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 1.6.dp,
-                        color = palette.secondaryInk
-                    )
-                } else if (urlInput.isNotBlank()) {
-                    Text(
-                        text = "Discover",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.primaryInk,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onDiscoverUrl(urlInput) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clickable {
-                                urlInput = ""
-                                onClearDiscovered()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        MonochromeCloseGlyph(tint = palette.mutedInk, size = 16.dp)
-                    }
-                }
-            }
-
-            if (discoveredCandidate != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.elevatedBg)
-                        .padding(14.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.inputBg)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FeedFaviconBadge(
-                            title = discoveredCandidate.title,
-                            iconUrl = discoveredCandidate.iconUrl,
-                            loader = bitmapLoader,
-                            size = 24.dp,
-                            circular = true
+                    BasicTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = palette.primaryInk,
+                            fontSize = 16.sp
+                        ),
+                        cursorBrush = SolidColor(palette.primaryInk),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Search
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { onDiscoverUrl(urlInput) }
+                        ),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            if (urlInput.isEmpty()) {
+                                Text(
+                                    text = "https://sspai.com/feed or site URL",
+                                    fontSize = 16.sp,
+                                    color = palette.mutedInk
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                    if (isDiscovering) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 1.6.dp,
+                            color = palette.secondaryInk
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = discoveredCandidate.title,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.primaryInk
-                            )
-                            Text(
-                                text = "${discoveredCandidate.feedUrl} · ${discoveredCandidate.formatLabel}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.mutedInk,
-                                maxLines = 1
-                            )
+                    } else if (urlInput.isNotBlank()) {
+                        Text(
+                            text = "Discover",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.primaryInk,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onDiscoverUrl(urlInput) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clickable {
+                                    urlInput = ""
+                                    onClearDiscovered()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            MonochromeCloseGlyph(tint = palette.mutedInk, size = 16.dp)
                         }
                     }
+                }
+
+                if (discoveredCandidate != null) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.elevatedBg)
+                            .padding(14.dp)
                     ) {
-                        Text(
-                            text = "Folder: $selectedFolder ›",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.secondaryInk,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { showFolderDialog = true }
-                                .padding(vertical = 4.dp)
-                        )
-                        CapsuleActionButton("Subscribe", primary = true) {
-                            onSubscribe(discoveredCandidate, selectedFolder)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FeedFaviconBadge(
+                                title = discoveredCandidate.title,
+                                iconUrl = discoveredCandidate.iconUrl,
+                                loader = bitmapLoader,
+                                size = 24.dp,
+                                circular = true
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = discoveredCandidate.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.primaryInk
+                                )
+                                Text(
+                                    text = "${discoveredCandidate.feedUrl} · ${discoveredCandidate.formatLabel}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.mutedInk,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Folder: $selectedFolder ›",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.secondaryInk,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { showFolderDialog = true }
+                                    .padding(vertical = 4.dp)
+                            )
+                            CapsuleActionButton("Subscribe", primary = true) {
+                                onSubscribe(discoveredCandidate, selectedFolder)
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(if (servicesOnlyMode) 22.dp else 28.dp))
             Text(
                 text = "CLOUD & SELF-HOSTED SERVICES",
                 style = MaterialTheme.typography.labelSmall,
@@ -1158,13 +1165,20 @@ fun AddAndAccountsScreen(
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            val minifluxAcct = accounts.firstOrNull { it.provider == AccountProvider.MINIFLUX }
+            val minifluxAccounts = accounts.filter { it.provider == AccountProvider.MINIFLUX }
+            minifluxAccounts.forEach { acct ->
+                AccountProviderRow(
+                    title = "Miniflux (${acct.username.ifBlank { "Reader" }})",
+                    subtitle = acct.serverUrl,
+                    badgeText = "Configure ›",
+                    onClick = { onOpenConnectMiniflux(acct.id) }
+                )
+            }
             AccountProviderRow(
-                title = "Miniflux",
-                subtitle = minifluxAcct?.let { "${it.username} · ${it.serverUrl}" }
-                    ?: "Self-Hosted Docker · Native REST API v1",
-                badgeText = if (minifluxAcct != null) "Synced ›" else "Connect ›",
-                onClick = onOpenConnectMiniflux
+                title = if (minifluxAccounts.isEmpty()) "Miniflux" else "Add Another Miniflux Server",
+                subtitle = "Self-Hosted Docker · Native REST API v1",
+                badgeText = "Add ›",
+                onClick = { onOpenConnectMiniflux(null) }
             )
 
             val feedbinAcct = accounts.firstOrNull { it.provider == AccountProvider.FEEDBIN }

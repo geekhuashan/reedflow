@@ -216,6 +216,7 @@ class FeedFilterTest {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.5", "v0.1-beta.6"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.6", "v0.1-beta.7"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.7", "v0.1-beta.8"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.8", "v0.1-beta.9"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -349,5 +350,37 @@ class FeedFilterTest {
         """.trimIndent()
         val thumb = HtmlArticleParser.extractFirstImageUrl(html, "https://bbs.hupu.com/12345.html")
         assertEquals("https://i1.hoopchina.com.cn/blogfile/202611/29/match.jpg", thumb)
+    }
+
+    @Test
+    fun `reader appearance preferences reset cleanly while preserving reading workflow settings`() {
+        val customized = app.huashan.reedflow.model.ReaderPreferences(
+            useDefaultFontSize = false,
+            readerFontSizeSp = 25f,
+            readerLineSpacing = 2.0f,
+            autoHideReaderBars = false,
+            coloredLinks = true,
+            increaseContrast = false,
+            useSystemFontForTitle = true,
+            readerTitleScale = 2.0f,
+            readerTitleBold = false,
+            readerTitleUppercase = true,
+            readerTitleCentered = true,
+            markReadOnScroll = true
+        )
+        assertEquals(25f, customized.effectiveReaderFontSizeSp, 0.01f)
+
+        val reset = customized.resetReaderAppearanceToDefaults()
+        assertTrue(reset.useDefaultFontSize)
+        assertEquals(20.5f, reset.effectiveReaderFontSizeSp, 0.01f)
+        assertTrue(reset.autoHideReaderBars)
+        assertFalse(reset.coloredLinks)
+        assertTrue(reset.increaseContrast)
+        assertFalse(reset.useSystemFontForTitle)
+        assertTrue(reset.readerTitleBold)
+        assertFalse(reset.readerTitleUppercase)
+        assertFalse(reset.readerTitleCentered)
+        // Non-appearance workflow setting remains preserved
+        assertTrue(reset.markReadOnScroll)
     }
 }

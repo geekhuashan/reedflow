@@ -57,17 +57,28 @@ import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 sealed interface ReedFlowRoute {
+    data object AccountsHub : ReedFlowRoute
     data object Subscriptions : ReedFlowRoute
     data class Timeline(val scope: TimelineScope) : ReedFlowRoute
     data class Reader(val articleId: Long, val returnScope: TimelineScope) : ReedFlowRoute
-    data object AddAndAccounts : ReedFlowRoute
-    data object ConnectMiniflux : ReedFlowRoute
+    data class AddAndAccounts(val servicesOnlyMode: Boolean = false) : ReedFlowRoute
+    data class ConnectMiniflux(val editAccountId: Long? = null) : ReedFlowRoute
     data object SettingsAndSync : ReedFlowRoute
     data object PrivacyAndLicenses : ReedFlowRoute
 }
 
+data class AccountHubSummary(
+    val account: SyncAccount,
+    val displayTitle: String,
+    val unreadCount: Int,
+    val starredCount: Int,
+    val totalCount: Int
+)
+
 data class ReedFlowUiState(
     val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
+    val activeAccountId: Long? = null,
+    val accountSummaries: List<AccountHubSummary> = emptyList(),
     val bottomFilter: FeedFilter = FeedFilter.UNREAD,
     val accounts: List<SyncAccount> = emptyList(),
     val feeds: List<FeedSubscription> = emptyList(),
@@ -248,6 +259,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     private data class TransientState(
         val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
+        val activeAccountId: Long? = null,
         val bottomFilter: FeedFilter = FeedFilter.UNREAD,
         val expandedFolders: Set<String> = emptySet(),
         val sessionReadArticleIds: Set<Long> = emptySet(),
@@ -274,8 +286,52 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         transient
     ) { _, prefs, fontStatus, tr ->
         val accounts = database.getAccounts()
-        val feeds = database.getFeedsWithUnreadCounts()
-        val articles = database.getArticles(limit = 1500)
+        val allFeeds = database.getFeedsWithUnreadCounts()
+        val allArticles = database.getArticles(limit = 1500)
+
+        val minifluxCount = accounts.count { it.provider == AccountProvider.MINIFLUX }
+        val visibleAccounts = accounts.filter { acct ->
+            acct.provider != AccountProvider.LOCAL || allFeeds.any { it.accountId == acct.id }
+        }
+        val summaries = visibleAccounts.map { acct ->
+            val acctFeeds = allFeeds.filter { it.accountId == acct.id }
+            val acctArticles = allArticles.filter { it.accountId == acct.id }
+            val unread = acctFeeds.sumOf { it.unreadCount }
+            val starred = acctArticles.count { it.isStarred }
+            val total = maxOf(unread, acctArticles.size)
+            val label = when (acct.provider) {
+                AccountProvider.MINIFLUX -> if (minifluxCount > 1 && acct.username.isNotBlank()) {
+                    "Reader (${acct.username})"
+                } else {
+                    "Reader"
+                }
+                AccountProvider.FEEDBIN -> "Feedbin"
+                AccountProvider.INOREADER -> "Inoreader"
+                AccountProvider.LOCAL -> "On My Device"
+            }
+            AccountHubSummary(
+                account = acct,
+                displayTitle = label,
+                unreadCount = unread,
+                starredCount = starred,
+                totalCount = total
+            )
+        }
+
+        val resolvedAccountId = tr.activeAccountId?.takeIf { id -> visibleAccounts.any { it.id == id } }
+            ?: visibleAccounts.firstOrNull { it.provider != AccountProvider.LOCAL }?.id
+            ?: visibleAccounts.firstOrNull()?.id
+
+        val feeds = if (resolvedAccountId != null) {
+            allFeeds.filter { it.accountId == resolvedAccountId }
+        } else {
+            allFeeds
+        }
+        val articles = if (resolvedAccountId != null) {
+            allArticles.filter { it.accountId == resolvedAccountId }
+        } else {
+            allArticles
+        }
 
         val filteredFeedsForDirectory = when (tr.bottomFilter) {
             FeedFilter.UNREAD -> feeds.filter { it.unreadCount > 0 }
@@ -310,6 +366,8 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
         ReedFlowUiState(
             route = tr.route,
+            activeAccountId = resolvedAccountId,
+            accountSummaries = summaries,
             bottomFilter = tr.bottomFilter,
             accounts = accounts,
             feeds = feeds,
@@ -349,10 +407,24 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     fun navigateTo(route: ReedFlowRoute) {
         transient.update { cur ->
-            val clearSessionRead = route == ReedFlowRoute.Subscriptions
+            val clearSessionRead = route == ReedFlowRoute.Subscriptions || route == ReedFlowRoute.AccountsHub
             cur.copy(
                 route = route,
                 sessionReadArticleIds = if (clearSessionRead) emptySet() else cur.sessionReadArticleIds,
+                isSearchActive = false,
+                searchQuery = "",
+                statusMessage = null
+            )
+        }
+    }
+
+    fun openAccountDirectory(accountId: Long) {
+        transient.update { cur ->
+            cur.copy(
+                activeAccountId = accountId,
+                route = ReedFlowRoute.Subscriptions,
+                expandedFolders = emptySet(),
+                sessionReadArticleIds = emptySet(),
                 isSearchActive = false,
                 searchQuery = "",
                 statusMessage = null
@@ -618,7 +690,11 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     fun stepFontSize(deltaSp: Float) {
         preferencesStore.update {
-            it.copy(readerFontSizeSp = (it.readerFontSizeSp + deltaSp).coerceIn(14f, 23f))
+            val base = it.effectiveReaderFontSizeSp
+            it.copy(
+                useDefaultFontSize = false,
+                readerFontSizeSp = (base + deltaSp).coerceIn(14f, 28f)
+            )
         }
     }
 
@@ -699,9 +775,18 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             }
 
             val res = syncCoordinator.verifyAndConnectMiniflux(serverUrl, authMode, username, credentialValue)
+            val matchedAcctId = if (res.isSuccess) {
+                database.getAccounts().lastOrNull {
+                    it.provider == AccountProvider.MINIFLUX &&
+                        it.serverUrl.trimEnd('/').equals(serverUrl.trim().trimEnd('/'), ignoreCase = true)
+                }?.id
+            } else {
+                null
+            }
             transient.update {
                 it.copy(
                     isConnectingAccount = false,
+                    activeAccountId = matchedAcctId ?: it.activeAccountId,
                     route = if (res.isSuccess) ReedFlowRoute.Subscriptions else it.route,
                     statusMessage = res.fold(
                         onSuccess = { u -> "Miniflux ($u) connected & synced" },

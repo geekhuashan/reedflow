@@ -122,7 +122,17 @@ data class ArticleItem(
 data class ReaderPreferences(
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val readerFontChoice: ReaderFontChoice = ReaderFontChoice.LXGW_WENKAI,
-    val readerFontSizeSp: Float = 20.5f,
+    val readerFontSizeSp: Float = DEFAULT_FONT_SIZE_SP,
+    val useDefaultFontSize: Boolean = true,
+    val readerLineSpacing: Float = DEFAULT_LINE_SPACING,
+    val autoHideReaderBars: Boolean = true,
+    val coloredLinks: Boolean = false,
+    val increaseContrast: Boolean = true,
+    val useSystemFontForTitle: Boolean = false,
+    val readerTitleScale: Float = DEFAULT_TITLE_SCALE,
+    val readerTitleBold: Boolean = true,
+    val readerTitleUppercase: Boolean = false,
+    val readerTitleCentered: Boolean = false,
     val bionicReadingEnabled: Boolean = false,
     val autoFullTextEnabled: Boolean = false,
     val markReadOnOpen: Boolean = true,
@@ -132,7 +142,32 @@ data class ReaderPreferences(
     val swipeRightAction: SwipeAction = SwipeAction.TOGGLE_READ,
     val swipeLeftAction: SwipeAction = SwipeAction.TOGGLE_STAR,
     val syncIntervalMinutes: Int = 30
-)
+) {
+    val effectiveReaderFontSizeSp: Float
+        get() = if (useDefaultFontSize) DEFAULT_FONT_SIZE_SP else readerFontSizeSp
+
+    fun resetReaderAppearanceToDefaults(): ReaderPreferences = copy(
+        appearanceMode = AppearanceMode.SYSTEM,
+        readerFontChoice = ReaderFontChoice.LXGW_WENKAI,
+        readerFontSizeSp = DEFAULT_FONT_SIZE_SP,
+        useDefaultFontSize = true,
+        readerLineSpacing = DEFAULT_LINE_SPACING,
+        autoHideReaderBars = true,
+        coloredLinks = false,
+        increaseContrast = true,
+        useSystemFontForTitle = false,
+        readerTitleScale = DEFAULT_TITLE_SCALE,
+        readerTitleBold = true,
+        readerTitleUppercase = false,
+        readerTitleCentered = false
+    )
+
+    companion object {
+        const val DEFAULT_FONT_SIZE_SP = 20.5f
+        const val DEFAULT_LINE_SPACING = 1.6f
+        const val DEFAULT_TITLE_SCALE = 1.45f
+    }
+}
 
 enum class PendingSyncOperation(val code: String) {
     MARK_READ("mark_read"),

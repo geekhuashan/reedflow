@@ -1,5 +1,6 @@
 package app.huashan.reedflow.engine
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -22,7 +23,8 @@ object BionicReadingFormatter {
     fun format(
         text: String,
         enabled: Boolean,
-        links: List<InlineLinkRange> = emptyList()
+        links: List<InlineLinkRange> = emptyList(),
+        linkColor: Color = Color.Unspecified
     ): AnnotatedString {
         if (text.isEmpty()) return AnnotatedString("")
         if (!enabled && links.isEmpty()) return AnnotatedString(text)
@@ -43,6 +45,11 @@ object BionicReadingFormatter {
                     }
                 }
             }
+            val linkSpanStyle = if (linkColor != Color.Unspecified) {
+                SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+            } else {
+                SpanStyle(textDecoration = TextDecoration.Underline)
+            }
             for (link in links) {
                 val s = link.start.coerceIn(0, text.length)
                 val e = link.end.coerceIn(s, text.length)
@@ -50,9 +57,7 @@ object BionicReadingFormatter {
                     addLink(
                         url = LinkAnnotation.Url(
                             url = link.url,
-                            styles = TextLinkStyles(
-                                style = SpanStyle(textDecoration = TextDecoration.Underline)
-                            )
+                            styles = TextLinkStyles(style = linkSpanStyle)
                         ),
                         start = s,
                         end = e

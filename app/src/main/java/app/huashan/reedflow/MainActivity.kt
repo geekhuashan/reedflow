@@ -26,8 +26,8 @@ class MainActivity : ComponentActivity() {
             val state by vm.uiState.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val isModalSheetOpen = state.route == ReedFlowRoute.SettingsAndSync ||
-                state.route == ReedFlowRoute.AddAndAccounts ||
-                state.route == ReedFlowRoute.ConnectMiniflux ||
+                state.route is ReedFlowRoute.AddAndAccounts ||
+                state.route is ReedFlowRoute.ConnectMiniflux ||
                 state.route == ReedFlowRoute.PrivacyAndLicenses
             val useDarkThemeBars = when (state.preferences.appearanceMode) {
                 AppearanceMode.SYSTEM -> systemDark

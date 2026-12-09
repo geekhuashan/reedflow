@@ -16,6 +16,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,10 +26,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -42,6 +45,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -59,6 +64,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -80,6 +86,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -99,8 +106,11 @@ import app.huashan.reedflow.ui.components.MonochromeMoreDotsGlyph
 import app.huashan.reedflow.ui.components.MonochromeRingGlyph
 import app.huashan.reedflow.ui.components.MonochromeShareGlyph
 import app.huashan.reedflow.ui.components.MonochromeStarGlyph
+import app.huashan.reedflow.ui.components.MonochromeTextAlignGlyph
 import app.huashan.reedflow.ui.components.MonochromeTwoToneBrGlyph
 import app.huashan.reedflow.ui.components.MonochromeWidePullChevron
+import app.huashan.reedflow.ui.components.ReederCoralPillSwitch
+import app.huashan.reedflow.ui.components.ReederSlimSlider
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
@@ -142,6 +152,7 @@ fun ArticleReaderScreen(
     onSelectFont: (ReaderFontChoice) -> Unit,
     onStepFontSize: (Float) -> Unit,
     onSelectAppearance: (AppearanceMode) -> Unit,
+    onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
     onPreviousArticle: () -> Unit,
     onNextArticle: () -> Unit
 ) {
@@ -209,12 +220,23 @@ fun ArticleReaderScreen(
         }
     }
 
+    LaunchedEffect(preferences.autoHideReaderBars) {
+        if (!preferences.autoHideReaderBars) {
+            barsHidden = false
+        }
+    }
+
     // Smooth GPU bar-hide animation (0f = bars shown, 1f = bars hidden offscreen)
-    val effectiveBarsHidden = (barsHidden && !showMorePanel) || isPullingBottomForNext
+    val effectiveBarsHidden = ((barsHidden && preferences.autoHideReaderBars) && !showMorePanel) || isPullingBottomForNext
     val barHideProgress by animateFloatAsState(
         targetValue = if (effectiveBarsHidden) 1f else 0f,
         animationSpec = spring(dampingRatio = 1.0f, stiffness = 440f),
         label = "reader_bars_auto_hide"
+    )
+    val moreSheetProgress by animateFloatAsState(
+        targetValue = if (showMorePanel) 1f else 0f,
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 430f),
+        label = "reader_more_sheet_progress"
     )
 
     val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -227,22 +249,36 @@ fun ArticleReaderScreen(
     val topSlideDistancePx = with(density) { (statusTopDp + topToolbarHeightDp + 8.dp).toPx() }
     val bottomSlideDistancePx = with(density) { (navBottomDp + bottomToolbarHeightDp + 12.dp).toPx() }
 
+    val effectiveFontSizeSp = preferences.effectiveReaderFontSizeSp
+    val effectivePrimaryInk = if (preferences.increaseContrast) {
+        if (palette.isDark) Color(0xFFF6F6FA) else Color(0xFF222221)
+    } else {
+        if (palette.isDark) Color(0xFFD8D8DE) else Color(0xFF50504E)
+    }
+    val effectiveBodyInk = if (preferences.increaseContrast) {
+        if (palette.isDark) Color(0xFFEAEAEF) else Color(0xFF2B2B2A)
+    } else {
+        if (palette.isDark) Color(0xFFC8C8D0) else Color(0xFF555553)
+    }
+
     val bodyTextStyle = TextStyle(
         fontFamily = readerFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = preferences.readerFontSizeSp.sp,
-        lineHeight = (preferences.readerFontSizeSp * 1.65f).sp,
+        fontSize = effectiveFontSizeSp.sp,
+        lineHeight = (effectiveFontSizeSp * preferences.readerLineSpacing).sp,
         letterSpacing = 0.15.sp,
-        color = palette.bodyInk
+        color = effectiveBodyInk
     )
 
+    val headlineSizeSp = (effectiveFontSizeSp * preferences.readerTitleScale).coerceIn(19f, 46f)
     val headlineTextStyle = TextStyle(
-        fontFamily = readerFontFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = (preferences.readerFontSizeSp + 8.5f).sp,
-        lineHeight = ((preferences.readerFontSizeSp + 8.5f) * 1.24f).sp,
+        fontFamily = if (preferences.useSystemFontForTitle) FontFamily.SansSerif else readerFontFamily,
+        fontWeight = if (preferences.readerTitleBold) FontWeight.Bold else FontWeight.Normal,
+        fontSize = headlineSizeSp.sp,
+        lineHeight = (headlineSizeSp * 1.24f).sp,
         letterSpacing = (-0.3).sp,
-        color = palette.primaryInk
+        color = effectivePrimaryInk,
+        textAlign = if (preferences.readerTitleCentered) TextAlign.Center else TextAlign.Start
     )
 
     val shadowHeightPx = with(density) { 18.dp.toPx() }
@@ -315,10 +351,10 @@ fun ArticleReaderScreen(
                             return@collect
                         }
                         if (dy > 0) {
-                            // Scrolling down to read -> auto-hide top & bottom bars!
+                            // Scrolling down to read -> auto-hide top & bottom bars when enabled!
                             downAccum += dy
                             upAccum = 0
-                            if (downAccum >= hideScrollThresholdPx && !barsHidden) {
+                            if (preferences.autoHideReaderBars && downAccum >= hideScrollThresholdPx && !barsHidden) {
                                 barsHidden = true
                                 showMorePanel = false
                             }
@@ -597,7 +633,7 @@ fun ArticleReaderScreen(
                                                 if (!movedOrMulti && !wasConsumedByChild && dt in 15L..280L) {
                                                     if (showMorePanel) {
                                                         showMorePanel = false
-                                                    } else {
+                                                    } else if (preferences.autoHideReaderBars) {
                                                         barsHidden = !barsHidden
                                                     }
                                                 }
@@ -755,148 +791,6 @@ fun ArticleReaderScreen(
                         )
                     }
                 }
-
-                AnimatedVisibility(
-                    visible = showMorePanel,
-                    enter = expandVertically(spring(dampingRatio = 1f, stiffness = 480f)) + fadeIn(tween(170)),
-                    exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 520f)) + fadeOut(tween(120))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(palette.elevatedBg.copy(alpha = 0.94f))
-                    ) {
-                        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ReaderFontChoice.entries.forEach { choice ->
-                                    val selected = preferences.readerFontChoice == choice
-                                    val cached = choice in fontStatus.cachedChoices
-                                    val downloading = fontStatus.downloadingChoice == choice
-                                    val label = buildString {
-                                        append(choice.displayName)
-                                        if (!cached && !downloading) append(" ↓")
-                                        if (downloading) append(" …")
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(if (selected) palette.selectedRowBg else Color.Transparent)
-                                            .clickable { onSelectFont(choice) }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            fontSize = 14.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (selected) palette.primaryInk else palette.secondaryInk
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(12.dp))
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(palette.selectedRowBg)
-                                        .clickable { onStepFontSize(-1f) }
-                                        .padding(horizontal = 11.dp, vertical = 5.dp)
-                                ) {
-                                    Text("A-", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.primaryInk)
-                                }
-                                Text(
-                                    text = String.format(Locale.US, "%.1f", preferences.readerFontSizeSp),
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.primaryInk
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(palette.selectedRowBg)
-                                        .clickable { onStepFontSize(1f) }
-                                        .padding(horizontal = 11.dp, vertical = 5.dp)
-                                ) {
-                                    Text("A+", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.primaryInk)
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AppearanceMode.entries.forEach { mode ->
-                                    val active = preferences.appearanceMode == mode
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(if (active) palette.selectedRowBg else Color.Transparent)
-                                            .clickable { onSelectAppearance(mode) }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                                    ) {
-                                        Text(
-                                            text = mode.label,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) palette.primaryInk else palette.mutedInk
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (article.articleUrl.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable {
-                                            showMorePanel = false
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(article.articleUrl))
-                                                )
-                                            }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    MonochromeExternalWebGlyph(tint = palette.secondaryInk, size = 18.dp)
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = "Browser",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.secondaryInk
-                                    )
-                                }
-                            }
-                        }
-                        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                    }
-                }
             }
         }
 
@@ -1013,6 +907,533 @@ fun ArticleReaderScreen(
                 }
             }
         }
+
+        // ====================================================================
+        // Authentic iOS Reeder 5 `•••` Appearance & Typography Bottom Sheet
+        // ====================================================================
+        if (moreSheetProgress > 0.005f) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Dimmed scrim over live article; tapping outside dismisses sheet
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.14f * moreSheetProgress))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showMorePanel = false
+                        }
+                )
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            translationY = size.height * (1f - moreSheetProgress)
+                        }
+                        // Consume touches inside sheet so they don't trigger backdrop dismiss
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                ) {
+                    ReederReaderAppearanceSheet(
+                        preferences = preferences,
+                        fontStatus = fontStatus,
+                        onSelectAppearance = onSelectAppearance,
+                        onSelectFont = onSelectFont,
+                        onUpdatePreference = onUpdatePreference
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReederReaderAppearanceSheet(
+    preferences: ReaderPreferences,
+    fontStatus: FontDownloadStatus,
+    onSelectAppearance: (AppearanceMode) -> Unit,
+    onSelectFont: (ReaderFontChoice) -> Unit,
+    onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    val sheetBg = if (palette.isDark) Color(0xFF1C1C20) else Color(0xFFE5E4E1)
+    val cardBg = if (palette.isDark) Color(0xFF28282D) else Color(0xFFF0EFEC)
+    val badgeBg = if (palette.isDark) Color(0xFF56565E) else Color(0xFF6E6D6B)
+    val segActiveBg = if (palette.isDark) Color(0xFFE6E6EA) else Color(0xFF5B5A58)
+    val segActiveFg = if (palette.isDark) Color(0xFF18181B) else Color.White
+    val segInactiveBg = if (palette.isDark) Color(0xFF38383F) else Color(0xFFD6D5D2)
+    val segInactiveFg = if (palette.isDark) Color(0xFFC8C8D0) else Color(0xFF595856)
+
+    var showThemeMenu by remember { mutableStateOf(false) }
+    var showFontMenu by remember { mutableStateOf(false) }
+
+    val themeLabel = when (preferences.appearanceMode) {
+        AppearanceMode.SYSTEM -> "Automatic Light/Dark"
+        AppearanceMode.LIGHT -> "Light"
+        AppearanceMode.MATTE_DARK -> "Dark"
+        AppearanceMode.PURE_OLED -> "Pure Black"
+    }
+    val fontLabel = when (preferences.readerFontChoice) {
+        ReaderFontChoice.LXGW_WENKAI -> "Default"
+        else -> preferences.readerFontChoice.displayName
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 580.dp)
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+            .background(sheetBg)
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Card 1: Theme
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(cardBg)
+                .clickable { showThemeMenu = true }
+                .padding(horizontal = 15.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Theme", fontSize = 16.sp, color = palette.primaryInk)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(themeLabel, fontSize = 15.5.sp, color = palette.mutedInk)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    MonochromeChevronDownGlyph(tint = palette.mutedInk, size = 13.dp)
+                }
+            }
+            DropdownMenu(
+                expanded = showThemeMenu,
+                onDismissRequest = { showThemeMenu = false },
+                containerColor = cardBg
+            ) {
+                listOf(
+                    AppearanceMode.SYSTEM to "Automatic Light/Dark",
+                    AppearanceMode.LIGHT to "Light",
+                    AppearanceMode.MATTE_DARK to "Dark",
+                    AppearanceMode.PURE_OLED to "Pure Black (OLED)"
+                ).forEach { (mode, label) ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (preferences.appearanceMode == mode) "✓ $label" else label,
+                                color = palette.primaryInk
+                            )
+                        },
+                        onClick = {
+                            showThemeMenu = false
+                            onSelectAppearance(mode)
+                        }
+                    )
+                }
+            }
+        }
+
+        // Card 2: Auto hide/show bars
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(cardBg)
+                .padding(horizontal = 15.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Auto hide/show bars", fontSize = 16.sp, color = palette.primaryInk)
+            ReederCoralPillSwitch(
+                checked = preferences.autoHideReaderBars,
+                onCheckedChange = { on -> onUpdatePreference { it.copy(autoHideReaderBars = on) } }
+            )
+        }
+
+        // Card 3: Colored links & Increase contrast
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(cardBg)
+                .padding(horizontal = 15.dp, vertical = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Colored links", fontSize = 16.sp, color = palette.primaryInk)
+                ReederCoralPillSwitch(
+                    checked = preferences.coloredLinks,
+                    onCheckedChange = { on -> onUpdatePreference { it.copy(coloredLinks = on) } }
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Increase contrast", fontSize = 16.sp, color = palette.primaryInk)
+                ReederCoralPillSwitch(
+                    checked = preferences.increaseContrast,
+                    onCheckedChange = { on -> onUpdatePreference { it.copy(increaseContrast = on) } }
+                )
+            }
+        }
+
+        // Card 4: Font, Use default font size, Text size, Spacing
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(cardBg)
+                .padding(horizontal = 15.dp, vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showFontMenu = true }
+                    .padding(vertical = 7.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Font", fontSize = 16.sp, color = palette.primaryInk)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val downloading = fontStatus.downloadingChoice != null
+                        Text(
+                            text = if (downloading) "$fontLabel …" else fontLabel,
+                            fontSize = 15.5.sp,
+                            color = palette.mutedInk
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        MonochromeChevronDownGlyph(tint = palette.mutedInk, size = 13.dp)
+                    }
+                }
+                DropdownMenu(
+                    expanded = showFontMenu,
+                    onDismissRequest = { showFontMenu = false },
+                    containerColor = cardBg
+                ) {
+                    ReaderFontChoice.entries.forEach { choice ->
+                        val selected = preferences.readerFontChoice == choice
+                        val cached = choice in fontStatus.cachedChoices
+                        val name = if (choice == ReaderFontChoice.LXGW_WENKAI) {
+                            "Default (${choice.displayName})"
+                        } else {
+                            buildString {
+                                append(choice.displayName)
+                                if (!cached) append(" ↓")
+                            }
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (selected) "✓ $name" else name,
+                                    color = palette.primaryInk
+                                )
+                            },
+                            onClick = {
+                                showFontMenu = false
+                                onSelectFont(choice)
+                            }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Use default font size", fontSize = 16.sp, color = palette.primaryInk)
+                ReederCoralPillSwitch(
+                    checked = preferences.useDefaultFontSize,
+                    onCheckedChange = { on -> onUpdatePreference { it.copy(useDefaultFontSize = on) } }
+                )
+            }
+
+            // Text size slider (dimmed when Use default font size is ON; dragging auto-enables custom size)
+            val displaySize = preferences.effectiveReaderFontSizeSp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp)
+                    .alpha(if (preferences.useDefaultFontSize) 0.48f else 1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Text size",
+                    fontSize = 15.5.sp,
+                    color = palette.primaryInk,
+                    modifier = Modifier.width(96.dp)
+                )
+                ReederSlimSlider(
+                    value = displaySize,
+                    valueRange = 14f..28f,
+                    onValueChange = { raw ->
+                        val rounded = (kotlin.math.round(raw * 2f) / 2f).coerceIn(14f, 28f)
+                        onUpdatePreference {
+                            it.copy(useDefaultFontSize = false, readerFontSizeSp = rounded)
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                ReederNumericValueBadge(
+                    text = if (displaySize % 1f == 0f) {
+                        displaySize.toInt().toString()
+                    } else {
+                        String.format(Locale.US, "%.1f", displaySize)
+                    },
+                    bg = badgeBg
+                )
+            }
+
+            // Line Spacing slider
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Spacing",
+                    fontSize = 15.5.sp,
+                    color = palette.primaryInk,
+                    modifier = Modifier.width(96.dp)
+                )
+                ReederSlimSlider(
+                    value = preferences.readerLineSpacing,
+                    valueRange = 1.2f..2.2f,
+                    onValueChange = { raw ->
+                        val rounded = (kotlin.math.round(raw * 10f) / 10f).coerceIn(1.2f, 2.2f)
+                        onUpdatePreference { it.copy(readerLineSpacing = rounded) }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                ReederNumericValueBadge(
+                    text = String.format(Locale.US, "%.1f", preferences.readerLineSpacing),
+                    bg = badgeBg
+                )
+            }
+        }
+
+        // Card 5: Title font, Title size, and [ B ]  [ Abc | ABC ]  [ Left | Center ] controls
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(cardBg)
+                .padding(horizontal = 15.dp, vertical = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Use system font for title", fontSize = 16.sp, color = palette.primaryInk)
+                ReederCoralPillSwitch(
+                    checked = preferences.useSystemFontForTitle,
+                    onCheckedChange = { on -> onUpdatePreference { it.copy(useSystemFontForTitle = on) } }
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Title size",
+                    fontSize = 15.5.sp,
+                    color = palette.primaryInk,
+                    modifier = Modifier.width(96.dp)
+                )
+                ReederSlimSlider(
+                    value = preferences.readerTitleScale,
+                    valueRange = 1.1f..2.3f,
+                    onValueChange = { raw ->
+                        val rounded = (kotlin.math.round(raw * 10f) / 10f).coerceIn(1.1f, 2.3f)
+                        onUpdatePreference { it.copy(readerTitleScale = rounded) }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                ReederNumericValueBadge(
+                    text = String.format(Locale.US, "%.1f", preferences.readerTitleScale),
+                    bg = badgeBg
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Centered segmented buttons: [ B ]   [ Abc | ABC ]   [ Left-Align | Center-Align ]
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // [ B ] Bold toggle pill
+                Box(
+                    modifier = Modifier
+                        .size(width = 46.dp, height = 30.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (preferences.readerTitleBold) segActiveBg else segInactiveBg)
+                        .clickable {
+                            onUpdatePreference { it.copy(readerTitleBold = !it.readerTitleBold) }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "B",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (preferences.readerTitleBold) segActiveFg else segInactiveFg
+                    )
+                }
+
+                // [ Abc | ABC ] Case segmented pill
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(segInactiveBg)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .fillMaxHeight()
+                            .background(if (!preferences.readerTitleUppercase) segActiveBg else Color.Transparent)
+                            .clickable { onUpdatePreference { it.copy(readerTitleUppercase = false) } },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Abc",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (!preferences.readerTitleUppercase) segActiveFg else segInactiveFg
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .fillMaxHeight()
+                            .background(if (preferences.readerTitleUppercase) segActiveBg else Color.Transparent)
+                            .clickable { onUpdatePreference { it.copy(readerTitleUppercase = true) } },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "ABC",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (preferences.readerTitleUppercase) segActiveFg else segInactiveFg
+                        )
+                    }
+                }
+
+                // [ Left-Align | Center-Align ] Alignment segmented pill
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(segInactiveBg)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(44.dp)
+                            .fillMaxHeight()
+                            .background(if (!preferences.readerTitleCentered) segActiveBg else Color.Transparent)
+                            .clickable { onUpdatePreference { it.copy(readerTitleCentered = false) } },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MonochromeTextAlignGlyph(
+                            centered = false,
+                            tint = if (!preferences.readerTitleCentered) segActiveFg else segInactiveFg,
+                            size = 16.dp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(44.dp)
+                            .fillMaxHeight()
+                            .background(if (preferences.readerTitleCentered) segActiveBg else Color.Transparent)
+                            .clickable { onUpdatePreference { it.copy(readerTitleCentered = true) } },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MonochromeTextAlignGlyph(
+                            centered = true,
+                            tint = if (preferences.readerTitleCentered) segActiveFg else segInactiveFg,
+                            size = 16.dp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Card 6: Reset to Defaults...
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(cardBg)
+                .clickable { onUpdatePreference { it.resetReaderAppearanceToDefaults() } }
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Reset to Defaults...",
+                fontSize = 16.sp,
+                color = palette.primaryInk
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReederNumericValueBadge(
+    text: String,
+    bg: Color
+) {
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 38.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White
+        )
     }
 }
 
@@ -1074,6 +1495,20 @@ private fun ArticleContentColumn(
             .uppercase(Locale.US)
     }
 
+    val linkTint = if (preferences.coloredLinks) {
+        if (palette.isDark) Color(0xFF6AAAF8) else Color(0xFF2B6CB0)
+    } else {
+        Color.Unspecified
+    }
+    val headerHorizontalAlign = if (preferences.readerTitleCentered) {
+        Alignment.CenterHorizontally
+    } else {
+        Alignment.Start
+    }
+    val displayTitle = remember(article.title, preferences.readerTitleUppercase) {
+        if (preferences.readerTitleUppercase) article.title.uppercase(Locale.getDefault()) else article.title
+    }
+
     SelectionContainer {
         Column(
             modifier = Modifier
@@ -1086,26 +1521,50 @@ private fun ArticleContentColumn(
                     bottom = bottomContentPadding
                 )
         ) {
-            Text(
-                text = dateHeader,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.25.sp
-                ),
-                color = palette.mutedInk
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                text = article.title,
-                style = headlineTextStyle
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (article.author.isNotBlank()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = headerHorizontalAlign
+            ) {
                 Text(
-                    text = article.author.uppercase(Locale.getDefault()),
+                    text = dateHeader,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.25.sp
+                    ),
+                    color = palette.mutedInk
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = displayTitle,
+                    style = headlineTextStyle,
+                    modifier = if (article.articleUrl.isNotBlank()) {
+                        Modifier.clickable {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(article.articleUrl)))
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (article.author.isNotBlank()) {
+                    Text(
+                        text = article.author.uppercase(Locale.getDefault()),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.3.sp
+                        ),
+                        color = palette.mutedInk
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
+                Text(
+                    text = article.feedTitle.uppercase(Locale.getDefault()),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -1113,17 +1572,7 @@ private fun ArticleContentColumn(
                     ),
                     color = palette.mutedInk
                 )
-                Spacer(modifier = Modifier.height(2.dp))
             }
-            Text(
-                text = article.feedTitle.uppercase(Locale.getDefault()),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.3.sp
-                ),
-                color = palette.mutedInk
-            )
 
             Spacer(modifier = Modifier.height(28.dp))
 
@@ -1136,9 +1585,9 @@ private fun ArticleContentColumn(
                             style = TextStyle(
                                 fontFamily = readerFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = (preferences.readerFontSizeSp + 3.5f).sp,
-                                lineHeight = ((preferences.readerFontSizeSp + 3.5f) * 1.38f).sp,
-                                color = palette.primaryInk
+                                fontSize = (preferences.effectiveReaderFontSizeSp + 3.5f).sp,
+                                lineHeight = ((preferences.effectiveReaderFontSizeSp + 3.5f) * 1.38f).sp,
+                                color = headlineTextStyle.color
                             )
                         )
                         Spacer(modifier = Modifier.height(14.dp))
@@ -1148,7 +1597,8 @@ private fun ArticleContentColumn(
                             text = BionicReadingFormatter.format(
                                 text = block.text,
                                 enabled = preferences.bionicReadingEnabled,
-                                links = block.links
+                                links = block.links,
+                                linkColor = linkTint
                             ),
                             style = bodyTextStyle
                         )
@@ -1173,7 +1623,8 @@ private fun ArticleContentColumn(
                                 text = BionicReadingFormatter.format(
                                     text = block.text,
                                     enabled = preferences.bionicReadingEnabled,
-                                    links = block.links
+                                    links = block.links,
+                                    linkColor = linkTint
                                 ),
                                 style = bodyTextStyle.copy(color = palette.secondaryInk)
                             )
@@ -1194,7 +1645,8 @@ private fun ArticleContentColumn(
                                 text = BionicReadingFormatter.format(
                                     text = block.text,
                                     enabled = preferences.bionicReadingEnabled,
-                                    links = block.links
+                                    links = block.links,
+                                    linkColor = linkTint
                                 ),
                                 style = bodyTextStyle
                             )

@@ -9,6 +9,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -23,8 +24,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1228,5 +1232,292 @@ fun ReederSettingsBadgePerson(tint: Color, size: Dp = 29.dp) {
             close()
         }
         drawPath(shoulders, color = tint)
+    }
+}
+
+/**
+ * Authentic iOS Reeder 5 Top-Left Settings Button on the Root Multi-Service Hub:
+ * Rounded capsule outline with a solid filled circle on the left (`[●  ]`).
+ */
+@Composable
+fun MonochromeSettingsToggleGlyph(
+    tint: Color,
+    width: Dp = 26.dp,
+    height: Dp = 15.5.dp
+) {
+    Canvas(modifier = Modifier.size(width = width, height = height)) {
+        val sw = 1.85.dp.toPx()
+        val half = sw * 0.5f
+        val pillW = size.width - sw
+        val pillH = size.height - sw
+        val radius = pillH * 0.5f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(half, half),
+            size = Size(pillW, pillH),
+            cornerRadius = CornerRadius(radius, radius),
+            style = Stroke(width = sw)
+        )
+        val dotR = pillH * 0.27f
+        drawCircle(
+            color = tint,
+            radius = dotR,
+            center = Offset(half + radius, size.height * 0.5f)
+        )
+    }
+}
+
+/**
+ * Authentic iOS Reeder 5 Center Isometric 3D Box Emblem with Cutout Star on Front-Left Face.
+ */
+@Composable
+fun ReederIsometricBoxEmblem(
+    cutoutColor: Color,
+    isDark: Boolean,
+    size: Dp = 64.dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+
+        val topColor = if (isDark) Color(0xFF8C8C92) else Color(0xFF6E6E71)
+        val leftColor = if (isDark) Color(0xFF79797F) else Color(0xFF616164)
+        val rightColor = if (isDark) Color(0xFF606066) else Color(0xFF4F4F52)
+
+        val pTop = Offset(w * 0.50f, h * 0.07f)
+        val pLeftTop = Offset(w * 0.11f, h * 0.27f)
+        val pRightTop = Offset(w * 0.89f, h * 0.27f)
+        val pCenter = Offset(w * 0.50f, h * 0.47f)
+        val pLeftBot = Offset(w * 0.13f, h * 0.75f)
+        val pRightBot = Offset(w * 0.87f, h * 0.75f)
+        val pBottom = Offset(w * 0.50f, h * 0.95f)
+
+        val topFace = Path().apply {
+            moveTo(pTop.x, pTop.y)
+            lineTo(pRightTop.x, pRightTop.y)
+            lineTo(pCenter.x, pCenter.y)
+            lineTo(pLeftTop.x, pLeftTop.y)
+            close()
+        }
+        val leftFace = Path().apply {
+            moveTo(pLeftTop.x, pLeftTop.y)
+            lineTo(pCenter.x, pCenter.y)
+            lineTo(pBottom.x, pBottom.y)
+            lineTo(pLeftBot.x, pLeftBot.y)
+            close()
+        }
+        val rightFace = Path().apply {
+            moveTo(pCenter.x, pCenter.y)
+            lineTo(pRightTop.x, pRightTop.y)
+            lineTo(pRightBot.x, pRightBot.y)
+            lineTo(pBottom.x, pBottom.y)
+            close()
+        }
+
+        drawPath(topFace, color = topColor)
+        drawPath(leftFace, color = leftColor)
+        drawPath(rightFace, color = rightColor)
+
+        // Crisp paper seams separating the 3 isometric faces
+        val seamW = 1.65.dp.toPx()
+        drawLine(cutoutColor, pLeftTop, pCenter, strokeWidth = seamW, cap = StrokeCap.Square)
+        drawLine(cutoutColor, pRightTop, pCenter, strokeWidth = seamW, cap = StrokeCap.Square)
+        drawLine(cutoutColor, pCenter, pBottom, strokeWidth = seamW, cap = StrokeCap.Square)
+
+        // Perspective-sheared 5-point star centered on the front-left face
+        val cx = w * 0.315f
+        val cy = h * 0.615f
+        val outerR = w * 0.132f
+        val innerR = outerR * 0.42f
+        val shearYPerX = 0.48f // matches isometric downward slope from left to center
+        val star = Path()
+        for (i in 0 until 10) {
+            val r = if (i % 2 == 0) outerR else innerR
+            val angle = Math.toRadians((-90.0 + i * 36.0))
+            val dx = (r * cos(angle)).toFloat() * 0.86f
+            val dy = (r * sin(angle)).toFloat() + dx * shearYPerX
+            val px = cx + dx
+            val py = cy + dy
+            if (i == 0) star.moveTo(px, py) else star.lineTo(px, py)
+        }
+        star.close()
+        drawPath(star, color = cutoutColor)
+    }
+}
+
+/**
+ * Authentic iOS Reeder 5 Warm Coral-Red Pill Switch (`#DF5A4E` active, `#C6C5C2` inactive).
+ */
+@Composable
+fun ReederCoralPillSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    val progress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 520f),
+        label = "reeder_pill_switch"
+    )
+    val coral = Color(0xFFDF5A4E)
+    val offTrack = if (palette.isDark) Color(0xFF3A3A3F) else Color(0xFFDAD9D6)
+    val offBorder = if (palette.isDark) Color(0xFF525258) else Color(0xFFC2C1BE)
+
+    Canvas(
+        modifier = Modifier
+            .size(width = 46.dp, height = 26.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable { onCheckedChange(!checked) }
+    ) {
+        val sw = 1.5.dp.toPx()
+        val half = sw * 0.5f
+        val trackW = size.width - sw
+        val trackH = size.height - sw
+        val rad = trackH * 0.5f
+
+        val activeAlpha = progress.coerceIn(0f, 1f)
+        drawRoundRect(
+            color = offTrack,
+            topLeft = Offset(half, half),
+            size = Size(trackW, trackH),
+            cornerRadius = CornerRadius(rad, rad)
+        )
+        if (activeAlpha > 0.01f) {
+            drawRoundRect(
+                color = coral.copy(alpha = activeAlpha),
+                topLeft = Offset(half, half),
+                size = Size(trackW, trackH),
+                cornerRadius = CornerRadius(rad, rad)
+            )
+        }
+        drawRoundRect(
+            color = if (activeAlpha > 0.5f) coral else offBorder,
+            topLeft = Offset(half, half),
+            size = Size(trackW, trackH),
+            cornerRadius = CornerRadius(rad, rad),
+            style = Stroke(width = sw)
+        )
+
+        val pad = 2.1.dp.toPx()
+        val thumbH = size.height - pad * 2
+        val thumbW = thumbH * 1.18f
+        val minX = pad
+        val maxX = size.width - pad - thumbW
+        val curX = minX + (maxX - minX) * activeAlpha
+        drawRoundRect(
+            color = Color.White,
+            topLeft = Offset(curX, pad),
+            size = Size(thumbW, thumbH),
+            cornerRadius = CornerRadius(thumbH * 0.5f, thumbH * 0.5f)
+        )
+    }
+}
+
+/**
+ * Authentic iOS Reeder 5 Slim Typography Slider with pill-shaped white thumb.
+ */
+@Composable
+fun ReederSlimSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalReedFlowPalette.current
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val activeTrack = if (palette.isDark) Color(0xFF9E9EA6) else Color(0xFF7B7A78)
+    val inactiveTrack = if (palette.isDark) Color(0xFF3E3E44) else Color(0xFFC8C7C4)
+    val thumbBorder = if (palette.isDark) Color(0xFF55555C) else Color(0xFFB6B5B2)
+
+    Box(
+        modifier = modifier
+            .height(28.dp)
+            .pointerInput(valueRange) {
+                detectTapGestures { offset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val f = (offset.x / w).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + f * span)
+                }
+            }
+            .pointerInput(valueRange) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val f = (change.position.x / w).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + f * span)
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
+            val thumbW = 22.dp.toPx()
+            val thumbH = 14.5.dp.toPx()
+            val trackH = 3.2.dp.toPx()
+            val cy = size.height * 0.5f
+            val minCx = thumbW * 0.5f
+            val maxCx = (size.width - thumbW * 0.5f).coerceAtLeast(minCx)
+            val thumbCx = minCx + (maxCx - minCx) * fraction
+
+            // Inactive full track
+            drawRoundRect(
+                color = inactiveTrack,
+                topLeft = Offset(0f, cy - trackH * 0.5f),
+                size = Size(size.width, trackH),
+                cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+            )
+            // Active filled track
+            drawRoundRect(
+                color = activeTrack,
+                topLeft = Offset(0f, cy - trackH * 0.5f),
+                size = Size(thumbCx, trackH),
+                cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+            )
+            // Crisp white pill thumb
+            val tl = Offset(thumbCx - thumbW * 0.5f, cy - thumbH * 0.5f)
+            drawRoundRect(
+                color = Color.White,
+                topLeft = tl,
+                size = Size(thumbW, thumbH),
+                cornerRadius = CornerRadius(thumbH * 0.5f, thumbH * 0.5f)
+            )
+            drawRoundRect(
+                color = thumbBorder,
+                topLeft = tl,
+                size = Size(thumbW, thumbH),
+                cornerRadius = CornerRadius(thumbH * 0.5f, thumbH * 0.5f),
+                style = Stroke(width = 0.8.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
+fun MonochromeTextAlignGlyph(
+    centered: Boolean,
+    tint: Color,
+    size: Dp = 17.dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.65.dp.toPx()
+        val w = this.size.width
+        val h = this.size.height
+        val rows = listOf(
+            0.22f to 0.84f,
+            0.41f to 0.58f,
+            0.60f to 0.84f,
+            0.79f to 0.52f
+        )
+        for ((fy, lenFrac) in rows) {
+            val lineW = w * lenFrac
+            val sx = if (centered) (w - lineW) * 0.5f else w * 0.08f
+            drawLine(
+                color = tint,
+                start = Offset(sx, h * fy),
+                end = Offset(sx + lineW, h * fy),
+                strokeWidth = sw,
+                cap = StrokeCap.Round
+            )
+        }
     }
 }

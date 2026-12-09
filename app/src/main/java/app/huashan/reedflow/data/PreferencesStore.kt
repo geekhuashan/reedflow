@@ -32,10 +32,27 @@ class PreferencesStore(context: Context) {
             rawSavedSize
         }
 
+        val hasCustomSizeFlag = prefs.contains("use_default_font_size")
+        val useDefaultSize = if (hasCustomSizeFlag) {
+            prefs.getBoolean("use_default_font_size", true)
+        } else {
+            kotlin.math.abs(migratedSize - ReaderPreferences.DEFAULT_FONT_SIZE_SP) < 0.2f
+        }
+
         return ReaderPreferences(
             appearanceMode = appearance,
             readerFontChoice = ReaderFontChoice.fromId(prefs.getString("reader_font", ReaderFontChoice.LXGW_WENKAI.id)),
-            readerFontSizeSp = migratedSize.coerceIn(15f, 30f),
+            readerFontSizeSp = migratedSize.coerceIn(14f, 30f),
+            useDefaultFontSize = useDefaultSize,
+            readerLineSpacing = prefs.getFloat("reader_line_spacing", ReaderPreferences.DEFAULT_LINE_SPACING).coerceIn(1.2f, 2.2f),
+            autoHideReaderBars = prefs.getBoolean("auto_hide_reader_bars", true),
+            coloredLinks = prefs.getBoolean("colored_links", false),
+            increaseContrast = prefs.getBoolean("increase_contrast", true),
+            useSystemFontForTitle = prefs.getBoolean("use_system_font_for_title", false),
+            readerTitleScale = prefs.getFloat("reader_title_scale", ReaderPreferences.DEFAULT_TITLE_SCALE).coerceIn(1.1f, 2.3f),
+            readerTitleBold = prefs.getBoolean("reader_title_bold", true),
+            readerTitleUppercase = prefs.getBoolean("reader_title_uppercase", false),
+            readerTitleCentered = prefs.getBoolean("reader_title_centered", false),
             bionicReadingEnabled = prefs.getBoolean("bionic_reading", false),
             autoFullTextEnabled = prefs.getBoolean("auto_full_text", false),
             markReadOnOpen = prefs.getBoolean("mark_read_on_open", true),
@@ -53,7 +70,17 @@ class PreferencesStore(context: Context) {
         prefs.edit()
             .putString("appearance", next.appearanceMode.name)
             .putString("reader_font", next.readerFontChoice.id)
-            .putFloat("reader_font_size_sp", next.readerFontSizeSp.coerceIn(15f, 30f))
+            .putFloat("reader_font_size_sp", next.readerFontSizeSp.coerceIn(14f, 30f))
+            .putBoolean("use_default_font_size", next.useDefaultFontSize)
+            .putFloat("reader_line_spacing", next.readerLineSpacing.coerceIn(1.2f, 2.2f))
+            .putBoolean("auto_hide_reader_bars", next.autoHideReaderBars)
+            .putBoolean("colored_links", next.coloredLinks)
+            .putBoolean("increase_contrast", next.increaseContrast)
+            .putBoolean("use_system_font_for_title", next.useSystemFontForTitle)
+            .putFloat("reader_title_scale", next.readerTitleScale.coerceIn(1.1f, 2.3f))
+            .putBoolean("reader_title_bold", next.readerTitleBold)
+            .putBoolean("reader_title_uppercase", next.readerTitleUppercase)
+            .putBoolean("reader_title_centered", next.readerTitleCentered)
             .putBoolean("bionic_reading", next.bionicReadingEnabled)
             .putBoolean("auto_full_text", next.autoFullTextEnabled)
             .putBoolean("mark_read_on_open", next.markReadOnOpen)
