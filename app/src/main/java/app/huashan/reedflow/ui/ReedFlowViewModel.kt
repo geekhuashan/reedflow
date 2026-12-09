@@ -83,8 +83,11 @@ import app.huashan.reedflow.sync.ReadLaterClient
 import app.huashan.reedflow.sync.ReadLaterService
 import app.huashan.reedflow.sync.ReadLaterServiceState
 import app.huashan.reedflow.sync.ReadLaterStore
-import app.huashan.reedflow.sync.sendToEnabledReadLaterServices
-import kotlinx.coroutines.async
+import app.huashan.reedflow.sync.ReadLaterOutbox
+import app.huashan.reedflow.sync.ReadLaterOutboxWorker
+import app.huashan.reedflow.sync.ReadLaterOutcome
+import app.huashan.reedflow.sync.ReadLaterSender
+import app.huashan.reedflow.sync.isWebUrl
 
 sealed interface ReedFlowRoute {
     data object AccountsHub : ReedFlowRoute
@@ -522,11 +525,16 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     /** Read-later services (Instapaper, Raindrop.io, Wallabag, custom request) for the Settings page. */
     val readLaterSettings: StateFlow<Map<ReadLaterService, ReadLaterServiceState>> = readLaterStore.state
+
+    /** Starred articles waiting for a connection before they reach Readwise or a read-later service. */
+    private val readLaterOutbox = ReadLaterOutbox(application)
+    val readLaterPending: StateFlow<Int> = ReadLaterOutbox.pending
     private val iconCacheDir = File(application.filesDir, "feed_icons").apply { mkdirs() }
     private val preferencesStore = PreferencesStore(application)
     private val fontManager = ReaderFontManager(application, httpClient)
     private val fontSelectionJobs = mutableMapOf<ReaderFontScript, Job>()
     private val syncCoordinator = CloudAndLocalSyncCoordinator(database, vault, preferencesStore, httpClient, iconCacheDir)
+    private val readLaterSender = ReadLaterSender(readLaterStore, readLaterClient, syncCoordinator)
     private val selfUpdater = AppSelfUpdater(application, httpClient)
     private var debouncedScrollFlushJob: Job? = null
 
@@ -891,6 +899,16 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         if (database.getAccounts().any { it.provider != AccountProvider.LOCAL && it.isEnabled }) {
             refreshFeeds()
         }
+        viewModelScope.launch {
+            ReadLaterOutbox.resent.collect { names ->
+                transient.update { it.copy(statusMessage = "★ Sent after reconnecting: ${names.joinToString(", ")}") }
+            }
+        }
+        // Starred articles that could not be sent last time get another try on every start.
+        viewModelScope.launch {
+            val results = readLaterOutbox.flush(readLaterSender::send)
+            if (results.any { it.second is ReadLaterOutcome.Waiting }) ReadLaterOutboxWorker.schedule(getApplication())
+        }
     }
 
     private fun refreshCacheSizeNow() {
@@ -1216,30 +1234,37 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         database.setArticleStarred(article, starred = nextStarred)
         flushPendingAsync(article.accountId)
         if (nextStarred) {
-            viewModelScope.launch {
-                val readwise = async { syncCoordinator.autoSaveStarredArticleToReadwise(article) }
-                val others = async {
-                    sendToEnabledReadLaterServices(readLaterStore, readLaterClient, article.articleUrl, article.title)
-                }
-                val saved = mutableListOf<String>()
-                val errors = mutableListOf<String>()
-                readwise.await().fold(
-                    onSuccess = { if (it) saved += "Readwise Reader" },
-                    onFailure = { errors += "Readwise: ${it.message}" }
-                )
-                others.await().forEach { (service, result) ->
-                    result.fold(
-                        onSuccess = { saved += service.displayName },
-                        onFailure = { errors += "${service.displayName}: ${it.message}" }
-                    )
-                }
-                val message = buildList {
-                    if (saved.isNotEmpty()) add("★ Saved to ${saved.joinToString(", ")}")
-                    if (errors.isNotEmpty()) add("Not saved — ${errors.joinToString("; ")}")
-                }.joinToString(" · ")
-                if (message.isNotEmpty()) transient.update { it.copy(statusMessage = message) }
-            }
+            viewModelScope.launch { sendStarredArticle(article) }
+        } else {
+            viewModelScope.launch { readLaterOutbox.removeArticle(article.articleUrl) }
         }
+    }
+
+    /**
+     * Sends a newly starred article to Readwise (auto-save) and every read-later service that is on.
+     * It goes through the outbox, so whatever cannot be sent now (offline, server busy) is sent later.
+     */
+    private suspend fun sendStarredArticle(article: ArticleItem) {
+        val targets = readLaterSender.targetsFor(article)
+        if (targets.isEmpty()) return
+        if (!isWebUrl(article.articleUrl)) {
+            transient.update { it.copy(statusMessage = "Not sent to read later — this article has no web link") }
+            return
+        }
+        readLaterOutbox.enqueue(targets)
+        val results = readLaterOutbox.flush(readLaterSender::send, onlyUrl = article.articleUrl)
+        val saved = results.filter { it.second == ReadLaterOutcome.Sent }.map { it.first.displayName }
+        val waiting = results.filter { it.second is ReadLaterOutcome.Waiting }.map { it.first.displayName }
+        val failed = results.mapNotNull { (item, outcome) ->
+            (outcome as? ReadLaterOutcome.Failed)?.let { "${item.displayName}: ${it.message}" }
+        }
+        if (waiting.isNotEmpty()) ReadLaterOutboxWorker.schedule(getApplication())
+        val message = buildList {
+            if (saved.isNotEmpty()) add("★ Saved to ${saved.joinToString(", ")}")
+            if (waiting.isNotEmpty()) add("Will send to ${waiting.joinToString(", ")} when back online")
+            if (failed.isNotEmpty()) add("Not saved — ${failed.joinToString("; ")}")
+        }.joinToString(" · ")
+        if (message.isNotEmpty()) transient.update { it.copy(statusMessage = message) }
     }
 
     fun handleSwipe(article: ArticleItem, action: SwipeAction) {

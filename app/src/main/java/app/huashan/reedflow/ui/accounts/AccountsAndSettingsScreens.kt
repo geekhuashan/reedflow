@@ -152,6 +152,7 @@ fun SettingsAndSyncScreen(
     onSaveGithubToken: (String) -> Unit,
     onSaveStandaloneReadwiseToken: (String) -> Unit,
     readLaterSettings: Map<ReadLaterService, ReadLaterServiceState> = emptyMap(),
+    readLaterPending: Int = 0,
     onSaveReadLater: (ReadLaterService, Map<String, String>) -> Unit = { _, _ -> },
     onSetReadLaterEnabled: (ReadLaterService, Boolean) -> Unit = { _, _ -> },
     onRemoveReadLater: (ReadLaterService) -> Unit = {},
@@ -858,7 +859,14 @@ fun SettingsAndSyncScreen(
                                 )
                             }
                             Text(
-                                text = "Starring an article sends it to every service that is on. Pocket shut down in 2025 and is no longer available.",
+                                text = buildString {
+                                    append("Starring an article sends it to every service that is on. ")
+                                    if (readLaterPending > 0) {
+                                        append(if (readLaterPending == 1) "1 send is" else "$readLaterPending sends are")
+                                        append(" waiting for a connection and will go out automatically. ")
+                                    }
+                                    append("Pocket shut down in 2025 and is no longer available.")
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.mutedInk,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)

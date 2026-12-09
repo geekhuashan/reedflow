@@ -376,23 +376,25 @@ class CloudAndLocalSyncCoordinator(
             ?.takeIf { it.isNotEmpty() }
     }
 
-    suspend fun autoSaveStarredArticleToReadwise(article: ArticleItem): Result<Boolean> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val prefs = preferencesStore.state.value
-                if (!prefs.autoSaveStarToReadwise) return@runCatching false
-                val sourceAccount = database.getAccounts().firstOrNull { it.id == article.accountId }
-                if (sourceAccount?.provider == AccountProvider.READWISE) return@runCatching false
-                val token = resolveReadwiseAccessToken() ?: return@runCatching false
-                val fullArticle = database.getArticleWithBody(article.id) ?: article
-                readwiseClient.saveArticleToReader(
-                    rawToken = token,
-                    article = fullArticle,
-                    targetLocation = prefs.readwiseSaveLocation
-                )
-                true
-            }
-        }
+    /** Whether starring [article] should also save it to Readwise Reader (auto-save on, token set, not a Readwise item). */
+    fun wantsReadwiseAutoSave(article: ArticleItem): Boolean {
+        if (!preferencesStore.state.value.autoSaveStarToReadwise) return false
+        val sourceAccount = database.getAccounts().firstOrNull { it.id == article.accountId }
+        if (sourceAccount?.provider == AccountProvider.READWISE) return false
+        return resolveReadwiseAccessToken() != null
+    }
+
+    /**
+     * Saves a starred article (full text when available) to Readwise Reader. Throws on failure;
+     * [ReadLaterTargetOff] when auto-save was turned off or the token removed in the meantime.
+     */
+    suspend fun saveStarredArticleToReadwise(articleId: Long): Unit = withContext(Dispatchers.IO) {
+        val prefs = preferencesStore.state.value
+        if (!prefs.autoSaveStarToReadwise) throw ReadLaterTargetOff()
+        val token = resolveReadwiseAccessToken() ?: throw ReadLaterTargetOff()
+        val article = database.getArticleWithBody(articleId) ?: error("the article is no longer on this device")
+        readwiseClient.saveArticleToReader(rawToken = token, article = article, targetLocation = prefs.readwiseSaveLocation)
+    }
 
     /** One flush per account at a time, so two callers never push the same pending rows twice. */
     private val pendingFlushLocks = ConcurrentHashMap<Long, Mutex>()

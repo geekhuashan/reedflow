@@ -103,7 +103,7 @@ class ReadwiseSyncClient(
 
         executeWithRateLimitRetry(req).use { resp ->
             if (!resp.isSuccessful) {
-                error("Readwise 保存失败 (HTTP ${resp.code})")
+                throw ReadLaterHttpException(resp.code, "Readwise 保存失败 (HTTP ${resp.code})")
             }
             val bodyStr = resp.body?.string().orEmpty()
             return runCatching { JSONObject(bodyStr).optString("id") }.getOrDefault("")

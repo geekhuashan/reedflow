@@ -25,6 +25,7 @@
 
 **稍后读**
 - 星标时自动发送到 Readwise Reader，也可以同时发到 Instapaper、Raindrop.io、Wallabag，或者你自己定义的 HTTP 请求。
+- 没网时星标也不会丢：先排队，联网后自动补发；补发前取消星标就不再发送。
 - Pocket 已在 2025 年关停，不再支持。
 
 **字体**

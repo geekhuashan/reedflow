@@ -3,9 +3,6 @@ package app.huashan.reedflow.sync
 import android.content.Context
 import app.huashan.reedflow.data.CredentialVault
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -283,7 +280,7 @@ class ReadLaterClient(private val httpClient: OkHttpClient) {
         httpClient.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                error(describe(response.code, body) ?: "HTTP ${response.code}")
+                throw ReadLaterHttpException(response.code, describe(response.code, body) ?: "HTTP ${response.code}")
             }
             body
         }
@@ -412,17 +409,4 @@ internal object ReadLaterRequests {
         val withScheme = if (base.startsWith("http://") || base.startsWith("https://")) base else "https://$base"
         return "$withScheme/$path"
     }
-}
-
-/** Sends to every enabled service in parallel; returns each service's result. */
-suspend fun sendToEnabledReadLaterServices(
-    store: ReadLaterStore,
-    client: ReadLaterClient,
-    url: String,
-    title: String
-): List<Pair<ReadLaterService, Result<Unit>>> = coroutineScope {
-    if (!(url.startsWith("http://") || url.startsWith("https://"))) return@coroutineScope emptyList()
-    store.state.value.filter { it.value.enabled }.keys.map { service ->
-        async { service to runCatching { client.send(service, store.values(service), url, title) } }
-    }.awaitAll()
 }
