@@ -60,6 +60,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1092,6 +1094,7 @@ private fun formatHubSyncTimestamp(lastSyncedEpochMs: Long, isSyncing: Boolean):
  * iOS Reeder 5 Screen 1 (`Reader` / Subscriptions Directory) with smooth rotating chevrons &
  * silky vertical folder expand/collapse animations.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SubscriptionsDirectoryScreen(
     state: ReedFlowUiState,
@@ -1105,6 +1108,7 @@ private fun SubscriptionsDirectoryScreen(
     onSelectBottomFilter: (FeedFilter) -> Unit
 ) {
     var pullSpinning by remember { mutableStateOf(false) }
+    val pullState = rememberPullToRefreshState()
     val palette = LocalReedFlowPalette.current
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
     val listState = rememberLazyListState()
@@ -1175,8 +1179,9 @@ private fun SubscriptionsDirectoryScreen(
 
                 Box(modifier = Modifier.align(Alignment.Center)) {
                     MonochromeCenterSyncPill(
-                        isSyncing = state.isSyncing && !pullSpinning,
-                        onClick = onRefresh
+                        isSyncing = state.isSyncing || pullSpinning,
+                        onClick = onRefresh,
+                        pullProgress = { pullState.distanceFraction }
                     )
                 }
 
@@ -1203,6 +1208,8 @@ private fun SubscriptionsDirectoryScreen(
         MonochromePullToRefresh(
             isRefreshing = state.isSyncing,
             onRefresh = onRefresh,
+            state = pullState,
+            showIndicator = false,
             onSpinningChange = { pullSpinning = it },
             modifier = Modifier
                 .fillMaxSize()

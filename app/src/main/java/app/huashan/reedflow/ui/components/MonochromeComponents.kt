@@ -45,15 +45,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import kotlin.math.ceil
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -296,71 +295,51 @@ fun FullWidthRemoteImage(
     }
 }
 
-/** Shortest time the pull-to-refresh ring keeps spinning, so a fast sync still reads as a refresh. */
-private const val PULL_REFRESH_MIN_SPIN_MS = 600L
+/** Shortest time the refresh arrow keeps spinning, so a fast sync still reads as a refresh. */
+private const val SYNC_MIN_SPIN_MS = 600L
 
-/** Arc start and lengths shared by the pull ring and the spinner, so a pull hands over without a jump. */
-private const val SPINNER_HANDOFF_START_DEG = 45f
-private const val SPINNER_LONG_SWEEP_DEG = 250f
-private const val SPINNER_SHORT_SWEEP_DEG = 90f
+/** One full turn of the spinning refresh arrow. */
+private const val SYNC_TURN_MS = 1000
+
+/** How far the arrow turns while being pulled to the refresh threshold. */
+private const val PULL_TURN_DEG = 300f
 
 /**
- * Thin monochrome ring spinner: a faint full track and an ink arc that turns once every 950 ms
- * while its length breathes between 250° and 90°.
+ * Angle of the refresh arrow: it follows [pullProgress] (0..1 = up to the refresh threshold) while
+ * idle, turns continuously while [spinning], and finishes its current turn when spinning stops.
  */
 @Composable
-fun MonochromeSyncSpinner(
-    modifier: Modifier = Modifier,
-    size: Dp = 18.dp,
-    strokeWidth: Dp = 1.6.dp,
-    color: Color = LocalReedFlowPalette.current.primaryInk,
-    trackColor: Color = LocalReedFlowPalette.current.elevatedBg
-) {
-    val transition = rememberInfiniteTransition(label = "sync_spinner")
-    val rotation = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 950, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "sync_spinner_rotation"
-    )
-    val sweep = transition.animateFloat(
-        initialValue = SPINNER_LONG_SWEEP_DEG,
-        targetValue = SPINNER_SHORT_SWEEP_DEG,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1300, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "sync_spinner_sweep"
-    )
-    Canvas(modifier = modifier.size(size)) {
-        drawSpinnerRing(
-            track = trackColor,
-            ink = color,
-            startDeg = SPINNER_HANDOFF_START_DEG + rotation.value,
-            sweepDeg = sweep.value,
-            strokePx = strokeWidth.toPx()
-        )
+fun rememberSyncArrowAngle(spinning: Boolean, pullProgress: () -> Float): () -> Float {
+    val rotation = remember { Animatable(0f) }
+    var owned by remember { mutableStateOf(false) }
+    val currentPull by rememberUpdatedState(pullProgress)
+    LaunchedEffect(spinning) {
+        if (spinning) {
+            if (!owned) rotation.snapTo(currentPull().coerceIn(0f, 1.6f) * PULL_TURN_DEG)
+            owned = true
+            while (true) {
+                rotation.animateTo(rotation.value + 360f, tween(SYNC_TURN_MS, easing = LinearEasing))
+            }
+        } else if (owned) {
+            val target = ceil(rotation.value / 360f) * 360f
+            val remainingMs = ((target - rotation.value) / 360f * SYNC_TURN_MS * 1.4f).toInt()
+            if (remainingMs > 0) {
+                rotation.animateTo(target, tween(remainingMs, easing = LinearOutSlowInEasing))
+            }
+            rotation.snapTo(0f)
+            owned = false
+        }
     }
-}
-
-private fun DrawScope.drawSpinnerRing(track: Color, ink: Color, startDeg: Float, sweepDeg: Float, strokePx: Float) {
-    val inset = strokePx / 2f
-    val topLeft = Offset(inset, inset)
-    val arcSize = Size(size.width - strokePx, size.height - strokePx)
-    drawArc(color = track, startAngle = 0f, sweepAngle = 360f, useCenter = false,
-        topLeft = topLeft, size = arcSize, style = Stroke(width = strokePx))
-    drawArc(color = ink, startAngle = startDeg, sweepAngle = sweepDeg, useCenter = false,
-        topLeft = topLeft, size = arcSize, style = Stroke(width = strokePx, cap = StrokeCap.Round))
+    return { if (owned) rotation.value else currentPull().coerceIn(0f, 1.6f) * PULL_TURN_DEG }
 }
 
 /**
- * Pull-to-refresh for the account, subscription and article lists. A small paper disc slides in;
- * its ring grows and darkens with the pull (a light tick at the threshold), then turns into
- * [MonochromeSyncSpinner] until the sync ends (at least [PULL_REFRESH_MIN_SPIN_MS]).
- * Only pulls show the disc; [onSpinningChange] lets a screen keep its own sync button still meanwhile.
+ * Pull-to-refresh for the account, subscription and article lists, using the same refresh arrow
+ * as the top sync button. The list moves down with the pull and the arrow turns in the gap above it
+ * (light tick at the threshold), then keeps spinning until the sync ends (at least [SYNC_MIN_SPIN_MS]).
+ *
+ * A screen with its own sync button passes `showIndicator = false` plus a shared [state] and lets
+ * that button do the turning (see [MonochromeCenterSyncPill]), so only one arrow ever spins.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -368,12 +347,13 @@ fun MonochromePullToRefresh(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    state: PullToRefreshState = rememberPullToRefreshState(),
+    showIndicator: Boolean = true,
     onSpinningChange: (Boolean) -> Unit = {},
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
     val haptics = LocalHapticFeedback.current
-    val state = rememberPullToRefreshState()
 
     var pullActive by remember { mutableStateOf(false) }
     var pulledAtNanos by remember { mutableLongStateOf(0L) }
@@ -381,7 +361,7 @@ fun MonochromePullToRefresh(
     LaunchedEffect(pulledAtNanos) {
         if (pulledAtNanos == 0L) return@LaunchedEffect
         holdingSpin = true
-        delay(PULL_REFRESH_MIN_SPIN_MS)
+        delay(SYNC_MIN_SPIN_MS)
         holdingSpin = false
     }
     LaunchedEffect(isRefreshing, holdingSpin) {
@@ -391,16 +371,6 @@ fun MonochromePullToRefresh(
     val currentOnSpinningChange by rememberUpdatedState(onSpinningChange)
     LaunchedEffect(spinning) { currentOnSpinningChange(spinning) }
 
-    // Keep the spinner (fading out) while the disc slides away after a refresh.
-    var finishing by remember { mutableStateOf(false) }
-    LaunchedEffect(spinning) { if (!spinning && pulledAtNanos != 0L) finishing = true }
-    LaunchedEffect(state) {
-        snapshotFlow { state.distanceFraction <= 0.01f }
-            .distinctUntilChanged()
-            .collect { hidden -> if (hidden) finishing = false }
-    }
-    val showSpinner = spinning || finishing
-
     val currentSpinning by rememberUpdatedState(spinning)
     val bump = remember { Animatable(1f) }
     LaunchedEffect(state) {
@@ -409,12 +379,13 @@ fun MonochromePullToRefresh(
             .collect { reached ->
                 if (reached && !currentSpinning) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    bump.animateTo(1.08f, tween(durationMillis = 70))
-                    bump.animateTo(1f, tween(durationMillis = 70))
+                    bump.animateTo(1.12f, tween(durationMillis = 70))
+                    bump.animateTo(1f, tween(durationMillis = 90))
                 }
             }
     }
 
+    val thresholdPx = with(LocalDensity.current) { PullToRefreshDefaults.PositionalThreshold.toPx() }
     PullToRefreshBox(
         isRefreshing = spinning,
         onRefresh = {
@@ -422,82 +393,73 @@ fun MonochromePullToRefresh(
             pulledAtNanos = System.nanoTime()
             onRefresh()
         },
-        modifier = modifier,
+        modifier = modifier.clipToBounds(),
         state = state,
         indicator = {
-            PullToRefreshDefaults.IndicatorBox(
-                state = state,
-                isRefreshing = spinning,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .size(34.dp),
-                shape = CircleShape,
-                containerColor = palette.directoryBg,
-                elevation = 1.5.dp
-            ) {
+            if (showIndicator) {
+                val angle = rememberSyncArrowAngle(spinning) { state.distanceFraction }
+                // The arrow sits in the gap the list leaves as it moves down, so it never covers content.
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .border(0.5.dp, palette.hairline, CircleShape)
+                        .align(Alignment.TopCenter)
+                        .size(40.dp)
                         .graphicsLayer {
-                            val visible = if (spinning) {
-                                1f
-                            } else {
-                                ((state.distanceFraction - 0.15f) / 0.35f).coerceIn(0f, 1f)
-                            }
+                            val gap = state.distanceFraction.coerceAtLeast(0f) * thresholdPx
+                            translationY = gap / 2f - size.height / 2f
+                            val visible = if (spinning) 1f else ((state.distanceFraction - 0.1f) / 0.4f).coerceIn(0f, 1f)
                             alpha = visible
-                            val scale = (0.85f + 0.15f * visible) * bump.value
+                            val scale = (0.8f + 0.2f * visible) * bump.value
                             scaleX = scale
                             scaleY = scale
+                            rotationZ = angle()
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (showSpinner) {
-                        MonochromeSyncSpinner(size = 18.dp, strokeWidth = 1.6.dp)
-                    } else {
-                        Canvas(modifier = Modifier.size(18.dp)) {
-                            val p = state.distanceFraction.coerceIn(0f, 1f)
-                            val eased = 1f - (1f - p) * (1f - p) * (1f - p)
-                            drawSpinnerRing(
-                                track = palette.elevatedBg,
-                                ink = lerp(palette.mutedInk, palette.primaryInk, p),
-                                startDeg = -90f + (SPINNER_HANDOFF_START_DEG + 90f) * p,
-                                sweepDeg = 20f + SPINNER_LONG_SWEEP_DEG * eased,
-                                strokePx = 1.6.dp.toPx()
-                            )
-                        }
-                    }
+                    MonochromeRefreshGlyph(tint = palette.secondaryInk, size = 22.dp)
                 }
             }
-        },
-        content = content
-    )
+        }
+    ) {
+        Box(
+            modifier = if (showIndicator) {
+                Modifier.graphicsLayer {
+                    translationY = state.distanceFraction.coerceAtLeast(0f) * thresholdPx
+                }
+            } else {
+                Modifier
+            }
+        ) {
+            content()
+        }
+    }
 }
 
 /**
- * Top-center sync button: a bare `arrow.clockwise` glyph (44 dp touch target, no disc) that
- * cross-fades into [MonochromeSyncSpinner] while a sync runs (at least [PULL_REFRESH_MIN_SPIN_MS] per tap).
+ * Top-center sync button: a bare `arrow.clockwise` glyph (44 dp touch target, no disc) that spins
+ * while a sync runs (at least [SYNC_MIN_SPIN_MS] per tap) and follows [pullProgress] while the
+ * list below is pulled.
  */
 @Composable
 fun MonochromeCenterSyncPill(
     isSyncing: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    pullProgress: () -> Float = { 0f }
 ) {
     val palette = LocalReedFlowPalette.current
-    // A tap always shows at least PULL_REFRESH_MIN_SPIN_MS of spinning, even when the sync is instant.
     var tappedAtNanos by remember { mutableLongStateOf(0L) }
     var holdingSpin by remember { mutableStateOf(false) }
     LaunchedEffect(tappedAtNanos) {
         if (tappedAtNanos == 0L) return@LaunchedEffect
         holdingSpin = true
-        delay(PULL_REFRESH_MIN_SPIN_MS)
+        delay(SYNC_MIN_SPIN_MS)
         holdingSpin = false
     }
+    val angle = rememberSyncArrowAngle(isSyncing || holdingSpin, pullProgress)
     Box(
         modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
-            // No grey press ripple: the spinner that appears right away is the feedback.
+            // No grey press ripple: the arrow starting to spin is the feedback.
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -509,14 +471,8 @@ fun MonochromeCenterSyncPill(
             },
         contentAlignment = Alignment.Center
     ) {
-        Crossfade(targetState = isSyncing || holdingSpin, animationSpec = tween(durationMillis = 140), label = "sync_button") { syncing ->
-            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                if (syncing) {
-                    MonochromeSyncSpinner(size = 18.dp, strokeWidth = 1.6.dp)
-                } else {
-                    MonochromeRefreshGlyph(tint = palette.secondaryInk, size = 22.dp)
-                }
-            }
+        Box(modifier = Modifier.graphicsLayer { rotationZ = angle() }) {
+            MonochromeRefreshGlyph(tint = palette.secondaryInk, size = 22.dp)
         }
     }
 }
