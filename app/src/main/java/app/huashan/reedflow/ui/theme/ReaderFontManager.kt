@@ -1,28 +1,37 @@
 package app.huashan.reedflow.ui.theme
 
 import android.content.Context
+import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
+import androidx.compose.ui.text.font.AndroidFont
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
 import app.huashan.reedflow.BuildConfig
 import app.huashan.reedflow.R
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontVariation
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontLoadingStrategy
-import androidx.compose.ui.text.font.AndroidFont
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipInputStream
 
 /**
  * A font stored as an asset of a release in the app's own (private) GitHub repository. It is
@@ -38,6 +47,9 @@ data class GithubReleaseFontAsset(
 /** Which letters a reader font is chosen for: the main (Chinese) font or the optional English font. */
 enum class ReaderFontScript { CHINESE, LATIN }
 
+private fun googleFont(path: String): String =
+    "https://raw.githubusercontent.com/google/fonts/1179807583d55291a13604e30b6affd988d08bb4/ofl/$path"
+
 /**
  * Reader typefaces. CHINESE entries are the main article font; LATIN entries are optional English
  * fonts that take over Latin letters and digits while Chinese text keeps the main font (Android 10+).
@@ -52,14 +64,25 @@ enum class ReaderFontChoice(
     val githubAsset: GithubReleaseFontAsset? = null,
     val sha256: String? = null,
     val script: ReaderFontScript = ReaderFontScript.CHINESE,
-    val variableWeight: Boolean = false
+    val variableWeight: Boolean = false,
+    val archiveEntry: String? = null,
+    val officialDownloadPage: String? = null
 ) {
+    SOURCE_HAN_SANS(
+        id = "sourcehansans",
+        displayName = "思源黑体",
+        fileName = null,
+        downloadUrl = null,
+        licenseSummary = "Default · SIL Open Font License 1.1",
+        variableWeight = true
+    ),
     LXGW_WENKAI(
         id = "wenkai",
         displayName = "霞鹜文楷",
-        fileName = null,
-        downloadUrl = null,
-        licenseSummary = "Built-in · SIL Open Font License 1.1"
+        fileName = "lxgw_wenkai_screen_v1_530.ttf",
+        downloadUrl = "https://github.com/lxgw/LxgwWenKai-Screen/releases/download/v1.530/LXGWWenKaiScreen.ttf",
+        licenseSummary = "Screen edition · On demand · SIL OFL 1.1",
+        sha256 = "abd13364163e3cd84372b333f2fdcee9efb848634668f1c0ce5788dcd059ee61"
     ),
     RESOURCE_HAN_ROUNDED(
         id = "rounded",
@@ -76,22 +99,28 @@ enum class ReaderFontChoice(
     NOTO_SERIF_SC(
         id = "notoserif",
         displayName = "思源宋体",
-        fileName = "noto_serif_sc_wght.ttf",
-        downloadUrl = "https://raw.githubusercontent.com/google/fonts/main/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf",
-        licenseSummary = "On-Demand (~23.9 MB) · SIL Open Font License 1.1",
+        fileName = "source_han_serif_cn_2_003.ttf",
+        downloadUrl = "https://raw.githubusercontent.com/adobe-fonts/source-han-serif/2.003R/Variable/TTF/Subset/SourceHanSerifCN-VF.ttf",
+        licenseSummary = "On demand (~25 MB) · SIL OFL 1.1",
+        sha256 = "8e052cbcdbd0f03496c9ad05da7d57901549286d5efd30f3caf66a393f6c389b",
         variableWeight = true
     ),
-    SMILEY_SANS(
-        id = "smiley",
-        displayName = "得意黑",
-        fileName = "smiley_sans_oblique_v2_0_1.ttf",
+    ZHUQUE_FANGSONG(
+        id = "zhuque",
+        displayName = "朱雀仿宋",
+        fileName = "zhuque_fangsong_v0_212.ttf",
+        downloadUrl = "https://github.com/TrionesType/zhuque/releases/download/v0.212/ZhuqueFangsong-v0.212.zip",
+        licenseSummary = "On demand (~9 MB) · SIL OFL 1.1",
+        sha256 = "558c62730844fe54ba220146ed62f859d4e2880188d92d985f8921c6e3743bc4",
+        archiveEntry = "ZhuqueFangsong-Regular.ttf"
+    ),
+    MISANS(
+        id = "misans",
+        displayName = "MiSans",
+        fileName = null,
         downloadUrl = null,
-        licenseSummary = "On-Demand (~2.6 MB) · Display style · SIL Open Font License 1.1",
-        githubAsset = GithubReleaseFontAsset(
-            tag = "fonts-1",
-            assetName = "SmileySans-Oblique-2.0.1.ttf",
-            sha256 = "b447d7e781f08bc95c4c9f23ba71ed2b8ebb639aa7184485c71c4ca5afcd25c4"
-        )
+        licenseSummary = "Download from Xiaomi, then import the font file",
+        officialDownloadPage = "https://hyperos.mi.com/font/zh/"
     ),
     SYSTEM_SANS(
         id = "system",
@@ -150,6 +179,64 @@ enum class ReaderFontChoice(
         script = ReaderFontScript.LATIN,
         variableWeight = true
     ),
+    ROBOTO(
+        id = "roboto",
+        displayName = "Roboto",
+        fileName = "roboto_wdth_wght.ttf",
+        downloadUrl = googleFont("roboto/Roboto%5Bwdth%2Cwght%5D.ttf"),
+        licenseSummary = "Sans · On demand · SIL OFL 1.1",
+        sha256 = "d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134",
+        script = ReaderFontScript.LATIN,
+        variableWeight = true
+    ),
+    POPPINS(
+        id = "poppins",
+        displayName = "Poppins",
+        fileName = "poppins_regular.ttf",
+        downloadUrl = googleFont("poppins/Poppins-Regular.ttf"),
+        licenseSummary = "Sans · On demand · SIL OFL 1.1",
+        sha256 = "7e65201e9b79159e2300267cc885e16c8dcef2424cdfa09a29bfb0980a94a7ba",
+        script = ReaderFontScript.LATIN
+    ),
+    LATO(
+        id = "lato",
+        displayName = "Lato",
+        fileName = "lato_regular.ttf",
+        downloadUrl = googleFont("lato/Lato-Regular.ttf"),
+        licenseSummary = "Sans · On demand · SIL OFL 1.1",
+        sha256 = "d636e4683231f931eda222d588e944d082bfd3bdba02f928bee461c0f185b251",
+        script = ReaderFontScript.LATIN
+    ),
+    MONTSERRAT(
+        id = "montserrat",
+        displayName = "Montserrat",
+        fileName = "montserrat_wght.ttf",
+        downloadUrl = googleFont("montserrat/Montserrat%5Bwght%5D.ttf"),
+        licenseSummary = "Sans · On demand · SIL OFL 1.1",
+        sha256 = "0f7b311b2f3279e4eef9b2f968bcdbab6e28f4daeb1f049f4f278a902bcd82f7",
+        script = ReaderFontScript.LATIN,
+        variableWeight = true
+    ),
+    PLAYFAIR_DISPLAY(
+        id = "playfair",
+        displayName = "Playfair Display",
+        fileName = "playfair_display_wght.ttf",
+        downloadUrl = googleFont("playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf"),
+        licenseSummary = "Serif · On demand · SIL OFL 1.1",
+        sha256 = "c40f2293766a503bc70cce9e512ef844a4ccb7cbcde792fe2ea31d191917d8d6",
+        script = ReaderFontScript.LATIN,
+        variableWeight = true
+    ),
+    JETBRAINS_MONO(
+        id = "jetbrainsmono",
+        displayName = "JetBrains Mono",
+        fileName = "jetbrains_mono_wght.ttf",
+        downloadUrl = googleFont("jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf"),
+        licenseSummary = "Monospace · On demand · SIL OFL 1.1",
+        sha256 = "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
+        script = ReaderFontScript.LATIN,
+        variableWeight = true
+    ),
     IBM_PLEX_SANS(
         id = "plexsans",
         displayName = "IBM Plex Sans",
@@ -171,15 +258,15 @@ enum class ReaderFontChoice(
         variableWeight = true
     );
 
-    val isBuiltIn: Boolean get() = fileName == null
+    val isBuiltIn: Boolean get() = fileName == null && officialDownloadPage == null
 
     companion object {
+        val default: ReaderFontChoice = SOURCE_HAN_SANS
         val chineseChoices: List<ReaderFontChoice> = entries.filter { it.script == ReaderFontScript.CHINESE }
         val latinChoices: List<ReaderFontChoice> = entries.filter { it.script == ReaderFontScript.LATIN }
 
-        /** The main (Chinese) reader font; unknown ids fall back to LXGW WenKai. */
         fun fromId(id: String?): ReaderFontChoice =
-            chineseChoices.firstOrNull { it.id == id } ?: LXGW_WENKAI
+            chineseChoices.firstOrNull { it.id == id && it.officialDownloadPage == null } ?: default
 
         /** The optional English font; null means English text uses the main font. */
         fun latinFromId(id: String?): ReaderFontChoice? =
@@ -192,12 +279,16 @@ enum class ReaderFontChoice(
 
 data class FontDownloadStatus(
     val cachedChoices: Set<ReaderFontChoice> = setOf(
-        ReaderFontChoice.LXGW_WENKAI,
+        ReaderFontChoice.default,
         ReaderFontChoice.SYSTEM_SANS
     ),
+    val importedFonts: List<ImportedReaderFont> = emptyList(),
     val downloadingChoice: ReaderFontChoice? = null,
+    val isImporting: Boolean = false,
     val errorMessage: String? = null
 )
+
+data class ImportedReaderFont(val id: String, val displayName: String)
 
 class ReaderFontManager(
     context: Context,
@@ -205,73 +296,122 @@ class ReaderFontManager(
 ) {
     private val appContext = context.applicationContext
     private val fontsDir = File(context.filesDir, "fonts").apply { mkdirs() }
-    private val loadedFamilies = mutableMapOf<ReaderFontChoice, FontFamily>()
-    private val pairedFamilies = mutableMapOf<Pair<ReaderFontChoice, ReaderFontChoice>, FontFamily>()
+    private val importsDir = File(context.noBackupFilesDir, "reader-fonts").apply { mkdirs() }
+    private val changes = Mutex()
+    private val loadedFamilies = ConcurrentHashMap<PairedCjkSource.FontFile, FontFamily>()
+    private val pairedFamilies = ConcurrentHashMap<Pair<PairedCjkSource, PairedCjkSource.FontFile>, FontFamily>()
 
     init {
-        // Drop files of fonts that are no longer offered (e.g. LXGW Neo XiHei) and stale partial downloads.
-        val keep = ReaderFontChoice.entries.mapNotNull { it.fileName }.toSet()
-        fontsDir.listFiles()?.forEach { file ->
-            if (file.isFile && file.name !in keep) file.delete()
-        }
+        fontsDir.listFiles { file -> file.isFile && file.name.endsWith(".part") }?.forEach(File::delete)
+        importsDir.listFiles { file -> file.name.startsWith(".import-") }?.forEach(File::deleteRecursively)
     }
 
-    private val _status = MutableStateFlow(FontDownloadStatus(cachedChoices = scanCached()))
+    private val _status = MutableStateFlow(FontDownloadStatus(cachedChoices = scanCached(), importedFonts = scanImports()))
     val status: StateFlow<FontDownloadStatus> = _status.asStateFlow()
 
-    private fun scanCached(): Set<ReaderFontChoice> {
-        val result = mutableSetOf(ReaderFontChoice.LXGW_WENKAI, ReaderFontChoice.SYSTEM_SANS)
-        ReaderFontChoice.entries.forEach { choice ->
-            val file = fontFile(choice)
-            if (file != null && isValidFontFile(file)) {
-                result += choice
-            }
-        }
-        return result
-    }
+    private fun scanCached(): Set<ReaderFontChoice> =
+        ReaderFontChoice.entries.filterTo(mutableSetOf(), ::isAvailable)
 
-    fun fontFile(choice: ReaderFontChoice): File? =
+    private fun fontFile(choice: ReaderFontChoice): File? =
         choice.fileName?.let { File(fontsDir, it) }
 
-    fun isAvailable(choice: ReaderFontChoice): Boolean =
-        choice.isBuiltIn || (fontFile(choice)?.let(::isValidFontFile) == true)
+    private fun cachedFontFile(choice: ReaderFontChoice): File? =
+        fontFile(choice)?.takeIf(::isValidFontFile)
+            ?: if (choice == ReaderFontChoice.NOTO_SERIF_SC) {
+                File(fontsDir, "noto_serif_sc_wght.ttf").takeIf(::isValidFontFile)
+            } else null
 
-    /**
-     * The article font family: [choice] for Chinese text and, when [latin] is set and downloaded,
-     * that English font for Latin letters and digits (Android 10+; older versions use [choice] only).
-     */
-    fun resolveFontFamily(choice: ReaderFontChoice, latin: ReaderFontChoice? = null): FontFamily {
-        val main = resolveSingleFamily(choice)
-        if (latin == null || latin.script != ReaderFontScript.LATIN || !ReaderFontChoice.supportsLatinPairing) return main
-        val latinFile = fontFile(latin)?.takeIf(::isValidFontFile) ?: return main
-        val cjk = if (isAvailable(choice)) choice else ReaderFontChoice.LXGW_WENKAI
-        val cjkSource = when {
-            cjk == ReaderFontChoice.SYSTEM_SANS -> PairedCjkSource.System
-            cjk == ReaderFontChoice.LXGW_WENKAI -> PairedCjkSource.Resource(R.font.lxgw_wenkai_screen)
-            else -> PairedCjkSource.FontFile(fontFile(cjk)!!, cjk.variableWeight)
+    fun isAvailable(choice: ReaderFontChoice): Boolean =
+        choice.isBuiltIn || cachedFontFile(choice) != null
+
+    fun resolveFontFamily(
+        choice: ReaderFontChoice,
+        latin: ReaderFontChoice?,
+        importedCjkId: String?,
+        importedLatinId: String?
+    ): FontFamily {
+        val cjk = importedSource(importedCjkId) ?: when (choice) {
+            ReaderFontChoice.SYSTEM_SANS -> PairedCjkSource.System
+            else -> catalogSource(choice) ?: PairedCjkSource.Resource(R.font.source_han_sans_cn)
         }
-        return pairedFamilies.getOrPut(cjk to latin) {
-            pairedLatinCjkFamily(appContext, latinFile, latin.variableWeight, cjkSource)
+        val english = importedSource(importedLatinId) ?: latin?.let(::catalogSource)
+        if (english != null && ReaderFontChoice.supportsLatinPairing) {
+            return pairedFamilies.getOrPut(cjk to english) { pairedLatinCjkFamily(appContext, english, cjk) }
+        }
+        return when (cjk) {
+            PairedCjkSource.System -> FontFamily.SansSerif
+            is PairedCjkSource.Resource -> BuiltInSourceHanSansFontFamily
+            is PairedCjkSource.FontFile -> loadedFamilies.getOrPut(cjk) {
+                val weights = if (cjk.variableWeight) listOf(FontWeight.Normal, FontWeight.Bold) else listOf(FontWeight.Normal)
+                FontFamily(weights.map { Font(file = cjk.file, weight = it) })
+            }
         }
     }
 
-    private fun resolveSingleFamily(choice: ReaderFontChoice): FontFamily {
-        return when (choice) {
-            ReaderFontChoice.LXGW_WENKAI -> BuiltInWenKaiFontFamily
-            ReaderFontChoice.SYSTEM_SANS -> FontFamily.SansSerif
-            else -> {
-                loadedFamilies[choice]?.let { return it }
-                val file = fontFile(choice)
-                if (file != null && isValidFontFile(file)) {
-                    // Register Normal weight so Compose synthesizes bold for headings & Bionic Reading
-                    val family = FontFamily(
-                        Font(file = file, weight = FontWeight.Normal)
-                    )
-                    loadedFamilies[choice] = family
-                    family
-                } else {
-                    BuiltInWenKaiFontFamily
+    private fun catalogSource(choice: ReaderFontChoice): PairedCjkSource.FontFile? =
+        cachedFontFile(choice)?.let { PairedCjkSource.FontFile(it, choice.variableWeight) }
+
+    private fun importDirectory(id: String?): File? =
+        id?.takeIf { SHA256.matches(it) }?.let { File(importsDir, it) }
+
+    private fun importedSource(id: String?): PairedCjkSource.FontFile? =
+        importDirectory(id)?.let { File(it, "font") }?.takeIf(::isValidFontFile)
+            ?.let { PairedCjkSource.FontFile(it, false) }
+
+    private fun scanImports(): List<ImportedReaderFont> = importsDir.listFiles().orEmpty().mapNotNull { directory ->
+        if (importedSource(directory.name) == null) return@mapNotNull null
+        val name = runCatching { File(directory, "name").readText().take(120) }.getOrNull()
+            ?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        ImportedReaderFont(directory.name, name)
+    }.sortedBy { it.displayName.lowercase() }
+
+    suspend fun importFont(uri: Uri): Result<ImportedReaderFont> = withContext(Dispatchers.IO) {
+        changes.withLock {
+            _status.update { it.copy(isImporting = true, errorMessage = null) }
+            runCatching {
+                val resolver = appContext.contentResolver
+                val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                val name = fileName?.substringBeforeLast('.')?.trim()?.take(120)?.takeIf(String::isNotBlank)
+                    ?: "Imported font"
+                val staging = Files.createTempDirectory(importsDir.toPath(), ".import-").toFile()
+                try {
+                    val file = File(staging, "font")
+                    val digest = resolver.openInputStream(uri)?.use { copyFont(it, file) }
+                        ?: error("Could not open the font file")
+                    require(canLoadFont(file)) {
+                        "Choose a valid TTF, OTF, or TTC font file"
+                    }
+                    val target = requireNotNull(importDirectory(digest))
+                    if (!target.isDirectory) {
+                        File(staging, "name").writeText(name)
+                        check(staging.renameTo(target)) { "Could not save the font" }
+                    }
+                    scanImports().first { it.id == digest }
+                } finally {
+                    staging.deleteRecursively()
                 }
+            }.also { result ->
+                _status.update {
+                    it.copy(
+                        importedFonts = scanImports(),
+                        isImporting = false,
+                        errorMessage = result.exceptionOrNull()?.message
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun removeImportedFont(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        changes.withLock {
+            runCatching {
+                val directory = requireNotNull(importDirectory(id))
+                check(directory.deleteRecursively()) { "Could not remove the font" }
+                val source = PairedCjkSource.FontFile(File(directory, "font"), false)
+                loadedFamilies.remove(source)
+                pairedFamilies.keys.removeAll { it.first == source || it.second == source }
+                _status.update { it.copy(importedFonts = scanImports(), errorMessage = null) }
             }
         }
     }
@@ -279,19 +419,20 @@ class ReaderFontManager(
     suspend fun ensureDownloaded(
         choice: ReaderFontChoice,
         githubToken: () -> String? = { null }
-    ): Result<FontFamily> = withContext(Dispatchers.IO) {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        changes.withLock { downloadLocked(choice, githubToken) }
+    }
+
+    private fun downloadLocked(choice: ReaderFontChoice, githubToken: () -> String?): Result<Unit> {
         if (isAvailable(choice)) {
             _status.update { it.copy(cachedChoices = scanCached(), errorMessage = null) }
-            return@withContext Result.success(resolveFontFamily(choice))
+            return Result.success(Unit)
         }
-        if (choice.downloadUrl == null && choice.githubAsset == null) {
-            return@withContext Result.success(resolveFontFamily(choice))
-        }
-        val targetFile = fontFile(choice) ?: return@withContext Result.success(BuiltInWenKaiFontFamily)
+        val targetFile = fontFile(choice) ?: return Result.failure(IllegalArgumentException("No downloadable font"))
         val tempFile = File(fontsDir, "${targetFile.name}.part")
 
         _status.update { it.copy(downloadingChoice = choice, errorMessage = null) }
-        runCatching {
+        return runCatching {
             val asset = choice.githubAsset
             val token = asset?.let { githubToken()?.trim().orEmpty() }
             if (asset != null && token.isNullOrEmpty()) {
@@ -306,44 +447,24 @@ class ReaderFontManager(
             } else {
                 Request.Builder().url(choice.downloadUrl!!)
             }.header("User-Agent", "ReedFlow/1.0 (Android; OpenSourceFontLoader)").build()
-            val digest = MessageDigest.getInstance("SHA-256")
-            httpClient.newCall(request).execute().use { response ->
+            val actual = httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     error("Font download failed with HTTP ${response.code}")
                 }
                 val body = response.body ?: error("Empty font response")
-                FileOutputStream(tempFile).use { out ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(32 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            digest.update(buffer, 0, read)
-                            out.write(buffer, 0, read)
-                        }
-                    }
+                body.byteStream().use { input ->
+                    val entry = choice.archiveEntry
+                    if (entry == null) copyFont(input, tempFile) else copyFontFromArchive(input, entry, tempFile)
                 }
             }
-            val expectedSha = asset?.sha256 ?: choice.sha256
-            if (expectedSha != null) {
-                val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actual.equals(expectedSha, ignoreCase = true)) {
-                    tempFile.delete()
-                    error("downloaded font does not match its SHA-256 checksum")
-                }
+            val expectedSha = requireNotNull(asset?.sha256 ?: choice.sha256)
+            check(actual.equals(expectedSha, ignoreCase = true)) {
+                "Downloaded font does not match its SHA-256 checksum"
             }
-            if (!isValidFontFile(tempFile)) {
-                tempFile.delete()
-                error("Downloaded file is not a valid TrueType/OpenType font")
+            check(canLoadFont(tempFile)) {
+                "Downloaded file is not a valid TrueType/OpenType font"
             }
-            if (targetFile.exists()) targetFile.delete()
-            if (!tempFile.renameTo(targetFile)) {
-                tempFile.copyTo(targetFile, overwrite = true)
-                tempFile.delete()
-            }
-            loadedFamilies.remove(choice)
-            pairedFamilies.keys.removeAll { it.first == choice || it.second == choice }
-            val resolved = resolveFontFamily(choice)
+            check(tempFile.renameTo(targetFile)) { "Could not save the font" }
             _status.update {
                 it.copy(
                     cachedChoices = scanCached(),
@@ -351,7 +472,6 @@ class ReaderFontManager(
                     errorMessage = null
                 )
             }
-            resolved
         }.onFailure { err ->
             tempFile.delete()
             _status.update {
@@ -361,6 +481,30 @@ class ReaderFontManager(
                 )
             }
         }
+    }
+
+    private fun copyFontFromArchive(input: InputStream, entryName: String, destination: File): String =
+        ZipInputStream(input).use { zip ->
+            val entry = zip.nextEntry
+            check(entry != null && !entry.isDirectory && entry.name == entryName) { "Font archive has an unexpected layout" }
+            copyFont(zip, destination)
+        }
+
+    private fun copyFont(input: InputStream, destination: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileOutputStream(destination).use { out ->
+            val buffer = ByteArray(32 * 1024)
+            var remaining = MAX_FONT_BYTES
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                remaining -= read
+                check(remaining >= 0) { "Font exceeds the 64 MiB limit" }
+                digest.update(buffer, 0, read)
+                out.write(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun resolveGithubAssetApiUrl(asset: GithubReleaseFontAsset, token: String): String {
@@ -391,17 +535,19 @@ class ReaderFontManager(
     fun cachedFontsSizeBytes(): Long =
         fontsDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
 
-    fun clearDownloadedFonts() {
-        loadedFamilies.clear()
-        pairedFamilies.clear()
-        fontsDir.listFiles()?.forEach { it.delete() }
-        _status.update {
-            FontDownloadStatus(cachedChoices = scanCached())
+    suspend fun clearDownloadedFonts() {
+        changes.withLock {
+            loadedFamilies.clear()
+            pairedFamilies.clear()
+            fontsDir.listFiles()?.forEach { it.delete() }
+            _status.update {
+                it.copy(cachedChoices = scanCached(), downloadingChoice = null, errorMessage = null)
+            }
         }
     }
 
     private fun isValidFontFile(file: File): Boolean {
-        if (!file.isFile || file.length() < 100_000L) return false
+        if (!file.isFile || file.length() !in 12L..MAX_FONT_BYTES.toLong()) return false
         return runCatching {
             val header = ByteArray(4)
             file.inputStream().use { stream ->
@@ -414,6 +560,14 @@ class ReaderFontManager(
             isTtf || tag == "OTTO" || tag == "true" || tag == "ttcf"
         }.getOrDefault(false)
     }
+
+    private fun canLoadFont(file: File): Boolean =
+        isValidFontFile(file) && runCatching { Typeface.Builder(file).build() != null }.getOrDefault(false)
+
+    private companion object {
+        const val MAX_FONT_BYTES = 64 * 1024 * 1024
+        val SHA256 = Regex("[0-9a-f]{64}")
+    }
 }
 
 /** Where the Chinese half of an English + Chinese font pair comes from. */
@@ -425,44 +579,50 @@ private sealed interface PairedCjkSource {
 
 /**
  * English font first, then the Chinese font, then the system fonts, built as one Android typeface
- * per weight. Compose's `FontFamily(Typeface)` would ignore font weight (no bold for headings or
- * Bionic Reading), so Regular and Bold are separate [AndroidFont]s; the Bold typeface uses the
- * real `wght` 700 instance of variable fonts and fake bold for static Chinese fonts.
+ * per weight. Real bold is registered when both fonts provide it. Otherwise Compose synthesizes
+ * bold for the combined family, preserving headings and Bionic Reading.
  */
 private fun pairedLatinCjkFamily(
     context: Context,
-    latinFile: File,
-    latinVariable: Boolean,
+    latin: PairedCjkSource.FontFile,
     cjk: PairedCjkSource
-): FontFamily = FontFamily(
-    listOf(FontWeight.Normal, FontWeight.Bold).map { weight ->
+): FontFamily {
+    val cjkCanUseRealBold = cjk !is PairedCjkSource.FontFile || cjk.variableWeight
+    val weights = if (latin.variableWeight && cjkCanUseRealBold) {
+        listOf(FontWeight.Normal, FontWeight.Bold)
+    } else {
+        listOf(FontWeight.Normal)
+    }
+    return FontFamily(weights.map { weight ->
         PairedTypefaceFont(weight) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                buildPairedTypeface(context, latinFile, latinVariable, cjk, weight.weight)
+                buildPairedTypeface(context, latin, cjk, weight.weight)
             } else {
                 null
             }
         }
-    }
-)
+    })
+}
 
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
 private fun buildPairedTypeface(
     context: Context,
-    latinFile: File,
-    latinVariable: Boolean,
+    latin: PairedCjkSource.FontFile,
     cjk: PairedCjkSource,
     weight: Int
 ): android.graphics.Typeface {
     fun single(font: android.graphics.fonts.Font) = android.graphics.fonts.FontFamily.Builder(font).build()
-    val latin = android.graphics.fonts.Font.Builder(latinFile).setWeight(weight).apply {
-        if (latinVariable) setFontVariationSettings("'wght' $weight")
+    val latinFont = android.graphics.fonts.Font.Builder(latin.file).setWeight(weight).apply {
+        if (latin.variableWeight) setFontVariationSettings("'wght' $weight")
     }.build()
-    val builder = android.graphics.Typeface.CustomFallbackBuilder(single(latin))
+    val builder = android.graphics.Typeface.CustomFallbackBuilder(single(latinFont))
     when (cjk) {
         PairedCjkSource.System -> Unit
         is PairedCjkSource.Resource -> builder.addCustomFallback(
-            single(android.graphics.fonts.Font.Builder(context.resources, cjk.resId).setWeight(400).build())
+            single(android.graphics.fonts.Font.Builder(context.resources, cjk.resId)
+                .setWeight(weight)
+                .setFontVariationSettings("'wght' $weight")
+                .build())
         )
         is PairedCjkSource.FontFile -> builder.addCustomFallback(
             single(

@@ -5,10 +5,7 @@
 ## 核心设计目标（已于 Stitch 定稿）
 
 1. **纯正无彩色极简灰阶（Pure Monochrome Gray）**：零彩色品牌大按钮、零套娃白卡片框；三阶哑光灰（`#EBEBEB` 订阅层 / `#F6F6F6` 日期分组列表层 / `#FAFAFA` 正文阅读层）与暗色夜间版（`#161618` / `#121214` / Pure OLED），界面唯一色彩仅来自订阅源 16px Favicon 与右侧 56×56 缩略图。
-2. **轻量开源中文字体架构（AAB 体积 ~10 MB，SIL OFL 1.1 免费商用）**：
-   - **正文默认内置**：安装包 `res/font/` 直接内置 **霞鹜文楷屏幕阅读版（`LXGW WenKai Screen`）**，文章标题与正文开箱即用。
-   - **备选字体按需下载缓存**：阅读页支持一键切换 **`霞鹜文楷（内置默认）/ 霞鹜新晰黑 ↓ / 思源宋体 ↓ / 系统字体`**；备选开源字体首次点选时自动下载校验 SHA-256 并持久化缓存在本地 `filesDir/fonts/`，原地毫秒级切换。
-   - **界面与时间线列表**：采用清朗无衬线排版（`Inter` + 系统细黑 / 已缓存新晰黑），未读标题严控 `500 Medium` 字重（禁用 `700` 粗黑糊笔）。
+2. **阅读字体**：默认内置 Adobe 思源黑体简体中文版（`Source Han Sans CN`）。备用中英文字体按需下载，亦可导入本机字体，并独立调整正文粗体和斜体。
 2. **直觉化单手手势与顶栏四键**：底部三态切换条（`☆` / `[ ● UNREAD ]` / `☰`），列表右滑切换已读、左滑切换星标；正文页顶栏保留完整四键（`○` 未读、`☆` 星标、`BR` 英文仿生阅读词首加粗、`☰` 全文净化抽取）。
 3. **Miniflux 原生一等公民 + 多源兼容**：
    - **Miniflux 原生 REST API v1**（`X-Auth-Token` / Basic Auth）：直连 `/v1/entries` 与 `/v1/feeds`，基于 `changed_at` / 正文长度自动刷新服务端 `crawler` 补抓后的全文，彻底消除 GReader 协议未读数漂移与旧摘要死缓存问题。
@@ -35,6 +32,15 @@ reedflow/
         └── test/java/app/huashan/reedflow/
             └── model/        # 领域逻辑单元测试
 ```
+
+## 阅读字体和下载来源
+
+在 **Settings & Sync → Reading** 管理字体，也可在文章底部的外观菜单即时切换。思源黑体随安装包提供，霞鹜文楷、思源宋体、朱雀仿宋和英文库点击后下载并缓存，可离线使用。
+
+- 中文使用 [Adobe 思源黑体](https://github.com/adobe-fonts/source-han-sans/tree/2.005R)、[Adobe 思源宋体](https://github.com/adobe-fonts/source-han-serif/tree/2.003R)、[霞鹜文楷屏幕阅读版](https://github.com/lxgw/LxgwWenKai-Screen/releases/tag/v1.530)、[朱雀仿宋](https://github.com/TrionesType/zhuque/releases/tag/v0.212)以及原有资源圆体。MiSans 从[小米官网](https://hyperos.mi.com/font/zh/)下载后导入。
+- 英文包括 Roboto、Poppins、Open Sans、Lato、Montserrat、Inter、Source Serif 4、Playfair Display 和 JetBrains Mono，以及原有的 Literata、Lora、IBM Plex Sans、Atkinson Hyperlegible。Android 10 及以上可在同一篇文章里单独选英文款式。
+- [字体清单](app/src/main/java/app/huashan/reedflow/ui/theme/ReaderFontManager.kt)记录每个自动下载文件的版本、来源和 SHA-256。新版清单使用作者或 Google Fonts 的固定版本。已有资源圆体仍通过本仓库的私有 `fonts-1` Release 获取，需要 GitHub 只读授权。旧版已缓存的 Noto Serif SC 仍可读取。
+- 自定义字体通过 **Import font file…** 导入 `.ttf`、`.otf` 或 `.ttc`，字体集合使用第一张字体。导入文件留在设备上，清理下载缓存不会删除。文章正文设置 **Bold body text** 和 **Italic body text** 可独立开启。
 
 ## 本机开发与构建命令
 
@@ -67,7 +73,7 @@ export ANDROID_HOME="/opt/homebrew/share/android-commandlinetools"
 ## Google Play 上架路线图
 
 - [x] **M0 · 工程与合规基线**：确定 `app.huashan.reedflow` 包名、Kotlin + Jetpack Compose 工程骨架、Edge-to-Edge、R8 混淆与本地 `.private/` Upload Keystore 隔离方案。
-- [x] **M1 · 本地离线引擎与开源字体体系**：WAL 本地 SQLite 数据库、WorkManager 定时拉取、RSS 2.0 / Atom / JSON Feed 解析、网页 Feed 智能嗅探、OPML 2.0 导入导出、正文内置霞鹜文楷（`SIL OFL 1.1`）与新晰黑/思源宋体按需下载缓存。
+- [x] **M1 · 本地离线引擎与开源字体体系**：WAL 本地 SQLite 数据库、WorkManager 定时拉取、RSS 2.0 / Atom / JSON Feed 解析、网页 Feed 智能嗅探、OPML 2.0 导入导出、正文内置思源黑体（`SIL OFL 1.1`）与中英文字体按需下载缓存。
 - [x] **M2 · 沉浸阅读器与 120Hz 手势**：无框三阶哑光灰（Light / Matte Dark / Pure OLED）、日期分组时间线、阻尼左右滑动手势（已读/星标）、正文顶栏四键（`○` 未读、`☆` 星标、`BR` 英文仿生阅读加粗、`☰` 全文净化抽取）。
 - [x] **M3 · Miniflux 原生一等公民与多云端同步**：Miniflux 原生 REST API v1（`X-Auth-Token` / Basic Auth、`changed_at` 补抓全文刷新、服务端 `fetch-content`、权威未读对账）、Feedbin 与 Inoreader 账号同步（凭据经 Android Keystore AES-256-GCM 硬件加密）。
 - [ ] **M4 · Google Play Console 提审发布**：上传 `.private/releases/reedflow-release.aab`（12 MB，安装包约 9.4 MB）、填写 Play Data Safety 零追踪声明、上传 8 屏多尺寸商店截图与 Closed Testing / Production 发布。

@@ -10,9 +10,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import app.huashan.reedflow.R
@@ -107,10 +110,15 @@ val PureOledMonochromePalette = ReedFlowPalette(
     buttonFg = Color(0xFF000000)
 )
 
-// Register single-weight WenKai as Normal only so Compose/Skia automatically synthesizes
-// crisp bold strokes (FontSynthesis.Weight) for headings and Bionic Reading (BR) word stems.
-val BuiltInWenKaiFontFamily = FontFamily(
-    Font(resId = R.font.lxgw_wenkai_screen, weight = FontWeight.Normal)
+@OptIn(ExperimentalTextApi::class)
+val BuiltInSourceHanSansFontFamily = FontFamily(
+    listOf(FontWeight.Normal, FontWeight.Bold).map { weight ->
+        Font(
+            resId = R.font.source_han_sans_cn,
+            weight = weight,
+            variationSettings = FontVariation.Settings(weight, FontStyle.Normal)
+        )
+    }
 )
 
 val LocalReedFlowPalette = staticCompositionLocalOf { LightMonochromePalette }
@@ -140,9 +148,8 @@ private fun buildUiTypography(uiSansFamily: FontFamily): Typography = Typography
         lineHeight = 24.sp,
         letterSpacing = 0.sp
     ),
-    // Reader body baseline (LXGW WenKai default 20.5sp)
     bodyLarge = TextStyle(
-        fontFamily = BuiltInWenKaiFontFamily,
+        fontFamily = BuiltInSourceHanSansFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 20.5.sp,
         lineHeight = 35.sp,

@@ -41,10 +41,22 @@ class PreferencesStore(context: Context) {
             kotlin.math.abs(migratedSize - ReaderPreferences.DEFAULT_FONT_SIZE_SP) < 0.2f
         }
 
+        val storedFontId = prefs.getString("reader_font", null)
+        val readerFontId = if (!prefs.getBoolean("reader_source_han_default", false)) {
+            val migrated = if (storedFontId == ReaderFontChoice.LXGW_WENKAI.id) null else storedFontId
+            prefs.edit().putString("reader_font", migrated).putBoolean("reader_source_han_default", true).apply()
+            migrated
+        } else {
+            storedFontId
+        }
         return ReaderPreferences(
             appearanceMode = appearance,
-            readerFontChoice = ReaderFontChoice.fromId(prefs.getString("reader_font", ReaderFontChoice.LXGW_WENKAI.id)),
+            readerFontChoice = ReaderFontChoice.fromId(readerFontId),
             readerLatinFontChoice = ReaderFontChoice.latinFromId(prefs.getString("reader_latin_font", null)),
+            readerImportedCjkFontId = prefs.getString("reader_imported_cjk_font", null),
+            readerImportedLatinFontId = prefs.getString("reader_imported_latin_font", null),
+            readerBodyBold = prefs.getBoolean("reader_body_bold", false),
+            readerBodyItalic = prefs.getBoolean("reader_body_italic", false),
             readerFontSizeSp = migratedSize.coerceIn(14f, 30f),
             useDefaultFontSize = useDefaultSize,
             readerLineSpacing = prefs.getFloat("reader_line_spacing", ReaderPreferences.DEFAULT_LINE_SPACING).coerceIn(1.2f, 2.2f),
@@ -78,6 +90,10 @@ class PreferencesStore(context: Context) {
             .putString("appearance", next.appearanceMode.name)
             .putString("reader_font", next.readerFontChoice.id)
             .putString("reader_latin_font", next.readerLatinFontChoice?.id)
+            .putString("reader_imported_cjk_font", next.readerImportedCjkFontId)
+            .putString("reader_imported_latin_font", next.readerImportedLatinFontId)
+            .putBoolean("reader_body_bold", next.readerBodyBold)
+            .putBoolean("reader_body_italic", next.readerBodyItalic)
             .putFloat("reader_font_size_sp", next.readerFontSizeSp.coerceIn(14f, 30f))
             .putBoolean("use_default_font_size", next.useDefaultFontSize)
             .putFloat("reader_line_spacing", next.readerLineSpacing.coerceIn(1.2f, 2.2f))

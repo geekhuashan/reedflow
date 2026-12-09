@@ -3,6 +3,8 @@ package app.huashan.reedflow.ui.home
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -162,6 +164,10 @@ private fun ReedFlowRoute.modalDepth(): Int = when (this) {
 @Composable
 fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
     val state by viewModel.uiState.collectAsState()
+    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importReaderFont(uri)
+    }
+    val openFontPicker = { fontPicker.launch(arrayOf("*/*")) }
     val palette = LocalReedFlowPalette.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -573,6 +579,9 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                         onToggleBionicReading = viewModel::toggleBionicReading,
                         onToggleFullText = { viewModel.toggleFullText(liveOrRetainedArticle) },
                         onSelectFont = viewModel::selectReaderFont,
+                        onSelectImportedFont = viewModel::selectImportedReaderFont,
+                        onImportFont = openFontPicker,
+                        onResetAppearance = viewModel::resetReaderAppearance,
                         onStepFontSize = viewModel::stepFontSize,
                         onSelectAppearance = viewModel::setAppearanceMode,
                         onUpdatePreference = viewModel::updatePreference,
@@ -740,6 +749,9 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                                     onRemoveAccount = viewModel::removeAccount,
                                     onUpdatePreference = viewModel::updatePreference,
                                     onSelectFont = viewModel::selectReaderFont,
+                                    onSelectImportedFont = viewModel::selectImportedReaderFont,
+                                    onImportFont = openFontPicker,
+                                    onRemoveImportedFont = viewModel::removeImportedReaderFont,
                                     onStepFontSize = viewModel::stepFontSize,
                                     onImportOpmlText = viewModel::importOpmlXml,
                                     onProvideExportOpmlText = viewModel::exportOpmlXml,

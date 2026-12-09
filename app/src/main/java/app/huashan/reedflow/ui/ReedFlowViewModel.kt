@@ -1,8 +1,10 @@
 package app.huashan.reedflow.ui
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -36,7 +38,7 @@ import app.huashan.reedflow.sync.PeriodicFeedSyncWorker
 import app.huashan.reedflow.sync.ReadwiseSyncClient
 import app.huashan.reedflow.sync.SelfUpdateStatus
 import app.huashan.reedflow.ui.theme.AppearanceMode
-import app.huashan.reedflow.ui.theme.BuiltInWenKaiFontFamily
+import app.huashan.reedflow.ui.theme.BuiltInSourceHanSansFontFamily
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
 import app.huashan.reedflow.ui.theme.ReaderFontChoice
 import app.huashan.reedflow.ui.theme.ReaderFontScript
@@ -129,7 +131,7 @@ data class ReedFlowUiState(
     val totalItemCount: Int = 0,
     val preferences: ReaderPreferences = ReaderPreferences(),
     val fontStatus: FontDownloadStatus = FontDownloadStatus(),
-    val activeReaderFontFamily: FontFamily = BuiltInWenKaiFontFamily,
+    val activeReaderFontFamily: FontFamily = BuiltInSourceHanSansFontFamily,
     val isSyncing: Boolean = false,
     val isDiscoveringFeed: Boolean = false,
     val discoveredCandidate: DiscoveredFeedCandidate? = null,
@@ -512,6 +514,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     private val iconCacheDir = File(application.filesDir, "feed_icons").apply { mkdirs() }
     private val preferencesStore = PreferencesStore(application)
     private val fontManager = ReaderFontManager(application, httpClient)
+    private val fontSelectionJobs = mutableMapOf<ReaderFontScript, Job>()
     private val syncCoordinator = CloudAndLocalSyncCoordinator(database, vault, preferencesStore, httpClient, iconCacheDir)
     private val selfUpdater = AppSelfUpdater(application, httpClient)
     private var debouncedScrollFlushJob: Job? = null
@@ -842,7 +845,12 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             totalItemCount = accountTotal,
             preferences = prefs,
             fontStatus = fontStatus,
-            activeReaderFontFamily = fontManager.resolveFontFamily(prefs.readerFontChoice, prefs.readerLatinFontChoice),
+            activeReaderFontFamily = fontManager.resolveFontFamily(
+                prefs.readerFontChoice,
+                prefs.readerLatinFontChoice,
+                prefs.readerImportedCjkFontId,
+                prefs.readerImportedLatinFontId
+            ),
             isSyncing = tr.isSyncing,
             isDiscoveringFeed = tr.isDiscoveringFeed,
             discoveredCandidate = tr.discoveredCandidate,
@@ -1302,16 +1310,24 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
 
     /** Picks the main (Chinese) font or, for a LATIN choice, the English font; downloads it first if needed. */
     fun selectReaderFont(choice: ReaderFontChoice) {
+        choice.officialDownloadPage?.let { page ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { getApplication<Application>().startActivity(intent) }.isFailure) {
+                transient.update { it.copy(statusMessage = "Could not open the official font download page") }
+            }
+            return
+        }
+        fontSelectionJobs.remove(choice.script)?.cancel()
         val apply: (ReaderPreferences) -> ReaderPreferences = if (choice.script == ReaderFontScript.LATIN) {
-            { it.copy(readerLatinFontChoice = choice) }
+            { it.copy(readerLatinFontChoice = choice, readerImportedLatinFontId = null) }
         } else {
-            { it.copy(readerFontChoice = choice) }
+            { it.copy(readerFontChoice = choice, readerImportedCjkFontId = null) }
         }
         if (fontManager.isAvailable(choice)) {
             preferencesStore.update(apply)
             return
         }
-        viewModelScope.launch {
+        fontSelectionJobs[choice.script] = viewModelScope.launch {
             transient.update { it.copy(statusMessage = "Downloading ${choice.displayName}…") }
             fontManager.ensureDownloaded(choice) {
                 vault.readNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT)
@@ -1325,6 +1341,55 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 }
             )
         }
+    }
+
+    fun selectImportedReaderFont(script: ReaderFontScript, id: String?) {
+        if (id != null && fontManager.status.value.importedFonts.none { it.id == id }) return
+        fontSelectionJobs.remove(script)?.cancel()
+        preferencesStore.update {
+            when (script) {
+                ReaderFontScript.CHINESE -> it.copy(readerImportedCjkFontId = id)
+                ReaderFontScript.LATIN -> it.copy(readerImportedLatinFontId = id, readerLatinFontChoice = null)
+            }
+        }
+    }
+
+    fun importReaderFont(uri: Uri) {
+        viewModelScope.launch {
+            fontManager.importFont(uri).fold(
+                onSuccess = { font ->
+                    selectImportedReaderFont(ReaderFontScript.CHINESE, font.id)
+                    transient.update { it.copy(statusMessage = "${font.displayName} imported on this device") }
+                },
+                onFailure = { error ->
+                    transient.update { it.copy(statusMessage = "Font import failed: ${error.message}") }
+                }
+            )
+        }
+    }
+
+    fun removeImportedReaderFont(id: String) {
+        viewModelScope.launch {
+            fontManager.removeImportedFont(id).fold(
+                onSuccess = {
+                    preferencesStore.update {
+                        it.copy(
+                            readerImportedCjkFontId = it.readerImportedCjkFontId?.takeUnless { selected -> selected == id },
+                            readerImportedLatinFontId = it.readerImportedLatinFontId?.takeUnless { selected -> selected == id }
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    transient.update { it.copy(statusMessage = "Could not remove font: ${error.message}") }
+                }
+            )
+        }
+    }
+
+    fun resetReaderAppearance() {
+        fontSelectionJobs.values.forEach(Job::cancel)
+        fontSelectionJobs.clear()
+        preferencesStore.update(ReaderPreferences::resetReaderAppearanceToDefaults)
     }
 
     fun stepFontSize(deltaSp: Float) {
@@ -1578,20 +1643,24 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         FeedAndOpmlParser.exportOpml(database.getFeedsWithUnreadCounts())
 
     fun clearOfflineCaches() {
-        viewModelScope.launch(Dispatchers.IO) {
-            bitmapLoader.clearMemoryCache()
-            runCatching { httpClient.cache?.evictAll() }
-            runCatching { imageHttpClient.cache?.evictAll() }
-            runCatching { iconCacheDir.listFiles()?.forEach { it.delete() } }
-            database.clearExtractedCache()
-            fontManager.clearDownloadedFonts()
-            if (!preferencesStore.state.value.readerFontChoice.isBuiltIn) {
-                preferencesStore.update { it.copy(readerFontChoice = ReaderFontChoice.LXGW_WENKAI) }
+        fontSelectionJobs.values.forEach(Job::cancel)
+        fontSelectionJobs.clear()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                bitmapLoader.clearMemoryCache()
+                runCatching { httpClient.cache?.evictAll() }
+                runCatching { imageHttpClient.cache?.evictAll() }
+                runCatching { iconCacheDir.listFiles()?.forEach { it.delete() } }
+                database.clearExtractedCache()
+                fontManager.clearDownloadedFonts()
+                refreshCacheSizeNow()
             }
-            if (preferencesStore.state.value.readerLatinFontChoice != null) {
-                preferencesStore.update { it.copy(readerLatinFontChoice = null) }
+            preferencesStore.update {
+                it.copy(
+                    readerFontChoice = it.readerFontChoice.takeIf(fontManager::isAvailable) ?: ReaderFontChoice.default,
+                    readerLatinFontChoice = it.readerLatinFontChoice?.takeIf(fontManager::isAvailable)
+                )
             }
-            refreshCacheSizeNow()
             transient.update { it.copy(statusMessage = "Offline image, icon, full-text & downloaded font caches cleared") }
         }
     }

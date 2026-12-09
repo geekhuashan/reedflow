@@ -85,6 +85,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -151,6 +153,9 @@ fun ArticleReaderScreen(
     onToggleBionicReading: () -> Unit,
     onToggleFullText: () -> Unit,
     onSelectFont: (ReaderFontChoice) -> Unit,
+    onSelectImportedFont: (ReaderFontScript, String?) -> Unit,
+    onImportFont: () -> Unit,
+    onResetAppearance: () -> Unit,
     onStepFontSize: (Float) -> Unit,
     onSelectAppearance: (AppearanceMode) -> Unit,
     onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
@@ -264,7 +269,9 @@ fun ArticleReaderScreen(
 
     val bodyTextStyle = TextStyle(
         fontFamily = readerFontFamily,
-        fontWeight = FontWeight.Normal,
+        fontWeight = if (preferences.readerBodyBold) FontWeight.Bold else FontWeight.Normal,
+        fontStyle = if (preferences.readerBodyItalic) FontStyle.Italic else FontStyle.Normal,
+        fontSynthesis = FontSynthesis.All,
         fontSize = effectiveFontSizeSp.sp,
         lineHeight = (effectiveFontSizeSp * preferences.readerLineSpacing).sp,
         letterSpacing = 0.15.sp,
@@ -323,7 +330,6 @@ fun ArticleReaderScreen(
                         topContentPadding = contentTopPaddingDp,
                         bottomContentPadding = contentBottomPaddingDp,
                         preferences = preferences,
-                        readerFontFamily = readerFontFamily,
                         bodyTextStyle = bodyTextStyle,
                         headlineTextStyle = headlineTextStyle,
                         bitmapLoader = bitmapLoader
@@ -657,7 +663,6 @@ fun ArticleReaderScreen(
                                 topContentPadding = contentTopPaddingDp,
                                 bottomContentPadding = contentBottomPaddingDp,
                                 preferences = preferences,
-                                readerFontFamily = readerFontFamily,
                                 bodyTextStyle = bodyTextStyle,
                                 headlineTextStyle = headlineTextStyle,
                                 bitmapLoader = bitmapLoader
@@ -698,7 +703,6 @@ fun ArticleReaderScreen(
                         topContentPadding = contentTopPaddingDp,
                         bottomContentPadding = contentBottomPaddingDp,
                         preferences = preferences,
-                        readerFontFamily = readerFontFamily,
                         bodyTextStyle = bodyTextStyle,
                         headlineTextStyle = headlineTextStyle,
                         bitmapLoader = bitmapLoader
@@ -945,6 +949,9 @@ fun ArticleReaderScreen(
                         fontStatus = fontStatus,
                         onSelectAppearance = onSelectAppearance,
                         onSelectFont = onSelectFont,
+                        onSelectImportedFont = onSelectImportedFont,
+                        onImportFont = onImportFont,
+                        onResetAppearance = onResetAppearance,
                         onUpdatePreference = onUpdatePreference
                     )
                 }
@@ -959,6 +966,9 @@ private fun ReederReaderAppearanceSheet(
     fontStatus: FontDownloadStatus,
     onSelectAppearance: (AppearanceMode) -> Unit,
     onSelectFont: (ReaderFontChoice) -> Unit,
+    onSelectImportedFont: (ReaderFontScript, String?) -> Unit,
+    onImportFont: () -> Unit,
+    onResetAppearance: () -> Unit,
     onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
@@ -980,11 +990,10 @@ private fun ReederReaderAppearanceSheet(
         AppearanceMode.MATTE_DARK -> "Dark"
         AppearanceMode.PURE_OLED -> "Pure Black"
     }
-    val fontLabel = when (preferences.readerFontChoice) {
-        ReaderFontChoice.LXGW_WENKAI -> "Default"
-        else -> preferences.readerFontChoice.displayName
-    }
-    val latinFontLabel = preferences.readerLatinFontChoice?.displayName ?: "Same as Font"
+    val importedFont = fontStatus.importedFonts.firstOrNull { it.id == preferences.readerImportedCjkFontId }
+    val importedLatin = fontStatus.importedFonts.firstOrNull { it.id == preferences.readerImportedLatinFontId }
+    val fontLabel = importedFont?.displayName ?: preferences.readerFontChoice.displayName
+    val latinFontLabel = importedLatin?.displayName ?: preferences.readerLatinFontChoice?.displayName ?: "Same as Font"
 
     Column(
         modifier = Modifier
@@ -1135,15 +1144,13 @@ private fun ReederReaderAppearanceSheet(
                     containerColor = cardBg
                 ) {
                     ReaderFontChoice.chineseChoices.forEach { choice ->
-                        val selected = preferences.readerFontChoice == choice
+                        val selected = importedFont == null && preferences.readerFontChoice == choice
                         val cached = choice in fontStatus.cachedChoices
-                        val name = if (choice == ReaderFontChoice.LXGW_WENKAI) {
-                            "Default (${choice.displayName})"
-                        } else {
-                            buildString {
-                                append(choice.displayName)
-                                if (!cached) append(" ↓")
-                            }
+                        val name = when {
+                            choice == ReaderFontChoice.default -> "${choice.displayName} (Default)"
+                            choice.officialDownloadPage != null -> "${choice.displayName} · Official site ↗"
+                            !cached -> "${choice.displayName} ↓"
+                            else -> choice.displayName
                         }
                         DropdownMenuItem(
                             text = {
@@ -1158,6 +1165,23 @@ private fun ReederReaderAppearanceSheet(
                             }
                         )
                     }
+                    fontStatus.importedFonts.forEach { font ->
+                        DropdownMenuItem(
+                            text = { Text(if (importedFont?.id == font.id) "✓ ${font.displayName}" else font.displayName) },
+                            onClick = {
+                                showFontMenu = false
+                                onSelectImportedFont(ReaderFontScript.CHINESE, font.id)
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(if (fontStatus.isImporting) "Importing…" else "Import font file…") },
+                        enabled = !fontStatus.isImporting,
+                        onClick = {
+                            showFontMenu = false
+                            onImportFont()
+                        }
+                    )
                 }
             }
 
@@ -1191,7 +1215,7 @@ private fun ReederReaderAppearanceSheet(
                         onDismissRequest = { showLatinFontMenu = false },
                         containerColor = cardBg
                     ) {
-                        val followSelected = preferences.readerLatinFontChoice == null
+                        val followSelected = preferences.readerLatinFontChoice == null && importedLatin == null
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -1201,11 +1225,11 @@ private fun ReederReaderAppearanceSheet(
                             },
                             onClick = {
                                 showLatinFontMenu = false
-                                onUpdatePreference { it.copy(readerLatinFontChoice = null) }
+                                onSelectImportedFont(ReaderFontScript.LATIN, null)
                             }
                         )
                         ReaderFontChoice.latinChoices.forEach { choice ->
-                            val selected = preferences.readerLatinFontChoice == choice
+                            val selected = importedLatin == null && preferences.readerLatinFontChoice == choice
                             val cached = choice in fontStatus.cachedChoices
                             val name = if (cached) choice.displayName else "${choice.displayName} ↓"
                             DropdownMenuItem(
@@ -1221,9 +1245,20 @@ private fun ReederReaderAppearanceSheet(
                                 }
                             )
                         }
+                        fontStatus.importedFonts.forEach { font ->
+                            DropdownMenuItem(
+                                text = { Text(if (importedLatin?.id == font.id) "✓ ${font.displayName}" else font.displayName) },
+                                onClick = {
+                                    showLatinFontMenu = false
+                                    onSelectImportedFont(ReaderFontScript.LATIN, font.id)
+                                }
+                            )
+                        }
                     }
                 }
             }
+
+            ReaderBodyStyleControls(preferences, onUpdatePreference)
 
             Row(
                 modifier = Modifier
@@ -1469,7 +1504,7 @@ private fun ReederReaderAppearanceSheet(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(11.dp))
                 .background(cardBg)
-                .clickable { onUpdatePreference { it.resetReaderAppearanceToDefaults() } }
+                .clickable(onClick = onResetAppearance)
                 .padding(vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -1511,7 +1546,6 @@ private fun StaticArticleSheetBody(
     topContentPadding: Dp,
     bottomContentPadding: Dp,
     preferences: ReaderPreferences,
-    readerFontFamily: FontFamily,
     bodyTextStyle: TextStyle,
     headlineTextStyle: TextStyle,
     bitmapLoader: RemoteBitmapLoader
@@ -1528,7 +1562,6 @@ private fun StaticArticleSheetBody(
             topContentPadding = topContentPadding,
             bottomContentPadding = bottomContentPadding,
             preferences = preferences,
-            readerFontFamily = readerFontFamily,
             bodyTextStyle = bodyTextStyle,
             headlineTextStyle = headlineTextStyle,
             bitmapLoader = bitmapLoader
@@ -1543,7 +1576,6 @@ private fun ArticleContentColumn(
     topContentPadding: Dp,
     bottomContentPadding: Dp,
     preferences: ReaderPreferences,
-    readerFontFamily: FontFamily,
     bodyTextStyle: TextStyle,
     headlineTextStyle: TextStyle,
     bitmapLoader: RemoteBitmapLoader
@@ -1650,8 +1682,7 @@ private fun ArticleContentColumn(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = block.text,
-                            style = TextStyle(
-                                fontFamily = readerFontFamily,
+                            style = bodyTextStyle.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = (preferences.effectiveReaderFontSizeSp + 3.5f).sp,
                                 lineHeight = ((preferences.effectiveReaderFontSizeSp + 3.5f) * 1.38f).sp,

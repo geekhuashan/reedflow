@@ -92,6 +92,9 @@ import app.huashan.reedflow.ui.components.ReederSettingsBadgeStar
 import app.huashan.reedflow.ui.components.ReederSettingsBadgeToggle
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.FontDownloadStatus
+import app.huashan.reedflow.ui.theme.ImportedReaderFont
+import app.huashan.reedflow.ui.theme.ReaderFontScript
+import app.huashan.reedflow.ui.reader.ReaderBodyStyleControls
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
 import app.huashan.reedflow.ui.theme.ReaderFontChoice
 import app.huashan.reedflow.ui.theme.sheetBg
@@ -134,6 +137,9 @@ fun SettingsAndSyncScreen(
     onRemoveAccount: (SyncAccount) -> Unit,
     onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit,
     onSelectFont: (ReaderFontChoice) -> Unit,
+    onSelectImportedFont: (ReaderFontScript, String?) -> Unit,
+    onImportFont: () -> Unit,
+    onRemoveImportedFont: (String) -> Unit,
     onStepFontSize: (Float) -> Unit,
     onImportOpmlText: (String) -> Unit,
     onProvideExportOpmlText: () -> String,
@@ -368,7 +374,7 @@ fun SettingsAndSyncScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Minimalist monochrome RSS reader with native Miniflux REST API v1 & open-source LXGW WenKai typography.",
+                                text = "Minimalist monochrome RSS reader with native Miniflux REST API v1 and customizable typography.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.mutedInk
                             )
@@ -530,16 +536,65 @@ fun SettingsAndSyncScreen(
 
                     SettingsSubPage.READING -> {
                         SubPageContainer(title = "Reading") {
-                            Text("ARTICLE TYPEFACE (SIL OFL OPEN-SOURCE)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            var fontToRemove by remember { mutableStateOf<ImportedReaderFont?>(null) }
+                            Text("CUSTOM FONTS", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            TextButton(onClick = onImportFont, enabled = !fontStatus.isImporting) {
+                                Text(if (fontStatus.isImporting) "Importing…" else "Import font file…")
+                            }
+                            Text("TTF, OTF or TTC · Stored on this device", style = MaterialTheme.typography.labelMedium, color = palette.mutedInk)
+                            fontStatus.importedFonts.forEach { font ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        font.displayName,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.primaryInk
+                                    )
+                                    TextButton(onClick = { fontToRemove = font }) { Text("Remove") }
+                                }
+                            }
+                            fontToRemove?.let { font ->
+                                AlertDialog(
+                                    onDismissRequest = { fontToRemove = null },
+                                    title = { Text("Remove ${font.displayName}?") },
+                                    text = { Text("This removes the copy imported into ReedFlow.") },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            fontToRemove = null
+                                            onRemoveImportedFont(font.id)
+                                        }) { Text("Remove") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { fontToRemove = null }) { Text("Cancel") }
+                                    }
+                                )
+                            }
+                            ReaderBodyStyleControls(preferences, onUpdatePreference)
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text("ARTICLE TYPEFACE", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
                             Spacer(modifier = Modifier.height(10.dp))
+                            fontStatus.importedFonts.forEach { font ->
+                                ReaderFontSettingsRow(
+                                    title = font.displayName,
+                                    subtitle = "Imported on this device",
+                                    selected = preferences.readerImportedCjkFontId == font.id,
+                                    cached = true,
+                                    downloading = false,
+                                    onClick = { onSelectImportedFont(ReaderFontScript.CHINESE, font.id) }
+                                )
+                            }
                             ReaderFontChoice.chineseChoices.forEach { choice ->
                                 ReaderFontSettingsRow(
                                     title = choice.displayName,
                                     subtitle = choice.licenseSummary,
-                                    selected = preferences.readerFontChoice == choice,
+                                    selected = preferences.readerImportedCjkFontId == null && preferences.readerFontChoice == choice,
                                     cached = choice in fontStatus.cachedChoices,
                                     downloading = fontStatus.downloadingChoice == choice,
-                                    onClick = { onSelectFont(choice) }
+                                    onClick = { onSelectFont(choice) },
+                                    opensWebsite = choice.officialDownloadPage != null
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                             }
@@ -551,17 +606,27 @@ fun SettingsAndSyncScreen(
                                 ReaderFontSettingsRow(
                                     title = "Same as article typeface",
                                     subtitle = "English text uses the font above",
-                                    selected = preferences.readerLatinFontChoice == null,
+                                    selected = preferences.readerLatinFontChoice == null && preferences.readerImportedLatinFontId == null,
                                     cached = true,
                                     downloading = false,
-                                    onClick = { onUpdatePreference { it.copy(readerLatinFontChoice = null) } }
+                                    onClick = { onSelectImportedFont(ReaderFontScript.LATIN, null) }
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
+                                fontStatus.importedFonts.forEach { font ->
+                                    ReaderFontSettingsRow(
+                                        title = font.displayName,
+                                        subtitle = "Imported on this device",
+                                        selected = preferences.readerImportedLatinFontId == font.id,
+                                        cached = true,
+                                        downloading = false,
+                                        onClick = { onSelectImportedFont(ReaderFontScript.LATIN, font.id) }
+                                    )
+                                }
                                 ReaderFontChoice.latinChoices.forEach { choice ->
                                     ReaderFontSettingsRow(
                                         title = choice.displayName,
                                         subtitle = choice.licenseSummary,
-                                        selected = preferences.readerLatinFontChoice == choice,
+                                        selected = preferences.readerImportedLatinFontId == null && preferences.readerLatinFontChoice == choice,
                                         cached = choice in fontStatus.cachedChoices,
                                         downloading = fontStatus.downloadingChoice == choice,
                                         onClick = { onSelectFont(choice) }
@@ -1713,7 +1778,7 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
 
     val oflText = remember {
         runCatching {
-            context.assets.open("licenses/OFL-LXGWWenKai.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            context.assets.open("licenses/OFL-SourceHanSans.txt").bufferedReader(Charsets.UTF_8).use { it.readText() }
         }.getOrDefault("SIL Open Font License 1.1")
     }
 
@@ -1777,9 +1842,8 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "• LXGW WenKai Lite / Screen (Built-in Default) — Copyright © LXGW, licensed under SIL Open Font License 1.1.\n" +
-                    "• LXGW Neo XiHei (Optional On-Demand) — Copyright © LXGW, SIL Open Font License 1.1.\n" +
-                    "• Noto Serif SC / Source Han Serif (Optional On-Demand) — Copyright © Adobe & Google, SIL Open Font License 1.1.\n" +
+                text = "• Source Han Sans (built-in default) — Copyright © Adobe, SIL Open Font License 1.1.\n" +
+                    "• On-demand open fonts are obtained from their publishers. MiSans is available from Xiaomi under its own license.\n" +
                     "• AndroidX Jetpack Compose, Lifecycle, WorkManager & OkHttp — Apache License 2.0.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.secondaryInk
@@ -2052,7 +2116,8 @@ private fun ReaderFontSettingsRow(
     selected: Boolean,
     cached: Boolean,
     downloading: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    opensWebsite: Boolean = false
 ) {
     val palette = LocalReedFlowPalette.current
     Row(
@@ -2082,6 +2147,7 @@ private fun ReaderFontSettingsRow(
             text = when {
                 downloading -> "Downloading…"
                 selected -> "✓"
+                opensWebsite -> "Official site ↗"
                 !cached -> "Download ↓"
                 else -> ""
             },

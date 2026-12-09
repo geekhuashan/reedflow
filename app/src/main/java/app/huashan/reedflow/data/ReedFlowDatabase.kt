@@ -1107,15 +1107,15 @@ class ReedFlowDatabase(context: Context) :
         insertEntry(
             feedId = sspaiId,
             remoteId = "seed-sspai-1",
-            title = "在 Android 上重塑安静的阅读流：无彩色极简排版与霞鹜文楷的克制之美",
+            title = "在 Android 上重塑安静的阅读流：极简排版与自在阅读",
             author = "少数派编辑部",
             url = "https://sspai.com",
             summary = "去掉信息流里的卡片边框与高饱和度按钮后，文字本身的节奏与留白重新成为阅读体验的核心。",
             html = """
                 <p>好的阅读器应当像一张安静的纸，隐退在作者的文字背后。当界面去掉层层套娃的卡片边框与刺眼的高饱和品牌按钮，只保留三阶哑光中性灰底色时，你的注意力才真正回到了内容本身。</p>
                 <blockquote>阅读不是清理待办红点的任务，而是一段完全由你自己掌控节奏的思考时间。</blockquote>
-                <h2>为什么正文默认选择霞鹜文楷？</h2>
-                <p>在手机高分屏上长时间阅读中文长文，传统默认黑体在粗字重下容易显得笔画粘连、机械生硬；而霞鹜文楷屏幕阅读版（LXGW WenKai Screen）兼具手写楷书的温润呼吸感与现代屏幕的清晰字怀。</p>
+                <h2>选一款读得舒服的字体</h2>
+                <p>默认的思源黑体笔画清晰，适合中英混排。想换成手写楷书的风格，可以在阅读菜单下载霞鹜文楷屏幕阅读版（LXGW WenKai Screen），也可以导入自己的字体文件。</p>
                 <p>如果你连接了自建的 Miniflux Docker 服务，ReedFlow 会直接通过原生 REST API v1（/v1/entries）同步订阅与阅读状态，并基于 changed_at 自动更新后台 crawler 补抓后的完整正文。</p>
             """.trimIndent(),
             publishedMs = now - 25 * 60_000L,

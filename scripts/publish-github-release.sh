@@ -27,7 +27,8 @@ fi
 NOTES="ReedFlow ${TAG} (arm64-v8a Android OTA Release)
 
 - Signed with persistent local Upload Key (in-place cover update supported)
-- Built-in LXGW WenKai Screen + on-demand open-source CJK fonts
+- Built-in Source Han Sans + on-demand Chinese and English fonts
+- Device-local font import and independent reader body bold/italic controls
 - Native Miniflux REST API v1 + Local RSS/OPML + Feedbin + Inoreader
 - SHA-256: $(awk '{print $1}' "${SHA_FILE}")"
 
