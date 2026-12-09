@@ -341,11 +341,22 @@ class ReaderFontManager(
         return when (cjk) {
             PairedCjkSource.System -> FontFamily.SansSerif
             is PairedCjkSource.Resource -> BuiltInSourceHanSansFontFamily
-            is PairedCjkSource.FontFile -> loadedFamilies.getOrPut(cjk) {
-                val weights = if (cjk.variableWeight) listOf(FontWeight.Normal, FontWeight.Bold) else listOf(FontWeight.Normal)
-                FontFamily(weights.map { Font(file = cjk.file, weight = it) })
-            }
+            is PairedCjkSource.FontFile -> singleFontFamily(cjk)
         }
+    }
+
+    /** The font on its own (no pairing), to draw its name in the font picker; null when not on the device. */
+    fun previewFontFamily(choice: ReaderFontChoice): FontFamily? = when (choice) {
+        ReaderFontChoice.SYSTEM_SANS -> FontFamily.SansSerif
+        ReaderFontChoice.SOURCE_HAN_SANS -> BuiltInSourceHanSansFontFamily
+        else -> catalogSource(choice)?.let(::singleFontFamily)
+    }
+
+    fun previewImportedFontFamily(id: String): FontFamily? = importedSource(id)?.let(::singleFontFamily)
+
+    private fun singleFontFamily(source: PairedCjkSource.FontFile): FontFamily = loadedFamilies.getOrPut(source) {
+        val weights = if (source.variableWeight) listOf(FontWeight.Normal, FontWeight.Bold) else listOf(FontWeight.Normal)
+        FontFamily(weights.map { Font(file = source.file, weight = it) })
     }
 
     private fun catalogSource(choice: ReaderFontChoice): PairedCjkSource.FontFile? =

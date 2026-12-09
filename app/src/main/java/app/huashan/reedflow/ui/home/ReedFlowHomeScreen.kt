@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -133,11 +134,24 @@ import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val IosCubicEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 private val TIMELINE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+private val TIMELINE_DAY_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US)
+private val TIMELINE_FULL_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
+/** "21:00" today, "Dec 5 21:00" earlier this year, "Dec 5, 2025" before that. */
+internal fun timelineTimeLabel(epochMs: Long, now: ZonedDateTime = ZonedDateTime.now()): String {
+    val time = Instant.ofEpochMilli(epochMs).atZone(now.zone)
+    return when {
+        time.toLocalDate() == now.toLocalDate() -> time.format(TIMELINE_TIME_FORMATTER)
+        time.year == now.year -> time.format(TIMELINE_DAY_TIME_FORMATTER)
+        else -> time.format(TIMELINE_FULL_DATE_FORMATTER)
+    }
+}
 private val TIMELINE_DATE_HEADER_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.US)
 
 private fun ReedFlowRoute.isModalSheet(): Boolean =
@@ -763,6 +777,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                                     onSaveStandaloneReadwiseToken = viewModel::saveStandaloneReadwiseToken,
                                     readLaterSettings = readLaterSettings,
                                     readLaterPending = readLaterPending,
+                                    activeReaderFontFamily = state.activeReaderFontFamily,
                                     onSaveReadLater = viewModel::saveReadLaterService,
                                     onSetReadLaterEnabled = viewModel::setReadLaterServiceEnabled,
                                     onRemoveReadLater = viewModel::removeReadLaterService,
@@ -1981,6 +1996,12 @@ private fun DateGroupedTimelineScreen(
                                 TimelineArticleRowContent(
                                     article = article,
                                     bitmapLoader = bitmapLoader,
+                                    textFontFamily = state.activeReaderFontFamily,
+                                    titleFontFamily = if (state.preferences.useSystemFontForTitle) {
+                                        FontFamily.SansSerif
+                                    } else {
+                                        state.activeReaderFontFamily
+                                    },
                                     onClick = { onOpenArticle(article) }
                                 )
                             }
@@ -2108,14 +2129,12 @@ private fun TimelineEmptyState(
 private fun TimelineArticleRowContent(
     article: ArticleItem,
     bitmapLoader: RemoteBitmapLoader,
+    textFontFamily: FontFamily,
+    titleFontFamily: FontFamily,
     onClick: () -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
-    val timeLabel = remember(article.publishedEpochMs) {
-        Instant.ofEpochMilli(article.publishedEpochMs)
-            .atZone(ZoneId.systemDefault())
-            .format(TIMELINE_TIME_FORMATTER)
-    }
+    val timeLabel = remember(article.publishedEpochMs) { timelineTimeLabel(article.publishedEpochMs) }
 
     Row(
         modifier = Modifier
@@ -2201,6 +2220,7 @@ private fun TimelineArticleRowContent(
                     Text(
                         text = article.title,
                         style = MaterialTheme.typography.titleMedium.copy(
+                            fontFamily = titleFontFamily,
                             fontWeight = if (article.isUnread) FontWeight.Medium else FontWeight.Normal
                         ),
                         color = if (article.isUnread) palette.primaryInk else palette.mutedInk.copy(alpha = 0.72f),
@@ -2213,7 +2233,7 @@ private fun TimelineArticleRowContent(
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = preview,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = textFontFamily),
                             color = if (article.isUnread) palette.mutedInk else palette.mutedInk.copy(alpha = 0.58f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis

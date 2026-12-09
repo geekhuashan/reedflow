@@ -1355,6 +1355,10 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Picks the main (Chinese) font or, for a LATIN choice, the English font; downloads it first if needed. */
+    fun previewFontFamily(choice: ReaderFontChoice): FontFamily? = fontManager.previewFontFamily(choice)
+
+    fun previewImportedFontFamily(id: String): FontFamily? = fontManager.previewImportedFontFamily(id)
+
     fun selectReaderFont(choice: ReaderFontChoice) {
         choice.officialDownloadPage?.let { page ->
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

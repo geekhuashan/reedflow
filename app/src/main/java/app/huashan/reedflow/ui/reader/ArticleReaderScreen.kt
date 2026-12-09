@@ -981,8 +981,6 @@ private fun ReederReaderAppearanceSheet(
     val segInactiveFg = if (palette.isDark) Color(0xFFC8C8D0) else Color(0xFF595856)
 
     var showThemeMenu by remember { mutableStateOf(false) }
-    var showFontMenu by remember { mutableStateOf(false) }
-    var showLatinFontMenu by remember { mutableStateOf(false) }
 
     val themeLabel = when (preferences.appearanceMode) {
         AppearanceMode.SYSTEM -> "Automatic Light/Dark"
@@ -990,10 +988,6 @@ private fun ReederReaderAppearanceSheet(
         AppearanceMode.MATTE_DARK -> "Dark"
         AppearanceMode.PURE_OLED -> "Pure Black"
     }
-    val importedFont = fontStatus.importedFonts.firstOrNull { it.id == preferences.readerImportedCjkFontId }
-    val importedLatin = fontStatus.importedFonts.firstOrNull { it.id == preferences.readerImportedLatinFontId }
-    val fontLabel = importedFont?.displayName ?: preferences.readerFontChoice.displayName
-    val latinFontLabel = importedLatin?.displayName ?: preferences.readerLatinFontChoice?.displayName ?: "Same as Font"
 
     Column(
         modifier = Modifier
@@ -1115,147 +1109,29 @@ private fun ReederReaderAppearanceSheet(
                 .background(cardBg)
                 .padding(horizontal = 15.dp, vertical = 6.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showFontMenu = true }
-                    .padding(vertical = 7.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Font", fontSize = 16.sp, color = palette.primaryInk)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val downloading = fontStatus.downloadingChoice?.script == ReaderFontScript.CHINESE
-                        Text(
-                            text = if (downloading) "$fontLabel …" else fontLabel,
-                            fontSize = 15.5.sp,
-                            color = palette.mutedInk
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        MonochromeChevronDownGlyph(tint = palette.mutedInk, size = 13.dp)
-                    }
-                }
-                DropdownMenu(
-                    expanded = showFontMenu,
-                    onDismissRequest = { showFontMenu = false },
-                    containerColor = cardBg
-                ) {
-                    ReaderFontChoice.chineseChoices.forEach { choice ->
-                        val selected = importedFont == null && preferences.readerFontChoice == choice
-                        val cached = choice in fontStatus.cachedChoices
-                        val name = when {
-                            choice == ReaderFontChoice.default -> "${choice.displayName} (Default)"
-                            choice.officialDownloadPage != null -> "${choice.displayName} · Official site ↗"
-                            !cached -> "${choice.displayName} ↓"
-                            else -> choice.displayName
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (selected) "✓ $name" else name,
-                                    color = palette.primaryInk
-                                )
-                            },
-                            onClick = {
-                                showFontMenu = false
-                                onSelectFont(choice)
-                            }
-                        )
-                    }
-                    fontStatus.importedFonts.forEach { font ->
-                        DropdownMenuItem(
-                            text = { Text(if (importedFont?.id == font.id) "✓ ${font.displayName}" else font.displayName) },
-                            onClick = {
-                                showFontMenu = false
-                                onSelectImportedFont(ReaderFontScript.CHINESE, font.id)
-                            }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(if (fontStatus.isImporting) "Importing…" else "Import font file…") },
-                        enabled = !fontStatus.isImporting,
-                        onClick = {
-                            showFontMenu = false
-                            onImportFont()
-                        }
-                    )
-                }
-            }
+            ReaderFontPicker(
+                script = ReaderFontScript.CHINESE,
+                label = "Font",
+                preferences = preferences,
+                fontStatus = fontStatus,
+                onSelectFont = onSelectFont,
+                onSelectImportedFont = onSelectImportedFont,
+                onImportFont = onImportFont,
+                menuColor = cardBg
+            )
 
             if (ReaderFontChoice.supportsLatinPairing) {
                 // English letters and digits can use their own font; Chinese text keeps the font above.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showLatinFontMenu = true }
-                        .padding(vertical = 7.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("English font", fontSize = 16.sp, color = palette.primaryInk)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val downloading = fontStatus.downloadingChoice?.script == ReaderFontScript.LATIN
-                            Text(
-                                text = if (downloading) "$latinFontLabel …" else latinFontLabel,
-                                fontSize = 15.5.sp,
-                                color = palette.mutedInk
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            MonochromeChevronDownGlyph(tint = palette.mutedInk, size = 13.dp)
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = showLatinFontMenu,
-                        onDismissRequest = { showLatinFontMenu = false },
-                        containerColor = cardBg
-                    ) {
-                        val followSelected = preferences.readerLatinFontChoice == null && importedLatin == null
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (followSelected) "✓ Same as Font" else "Same as Font",
-                                    color = palette.primaryInk
-                                )
-                            },
-                            onClick = {
-                                showLatinFontMenu = false
-                                onSelectImportedFont(ReaderFontScript.LATIN, null)
-                            }
-                        )
-                        ReaderFontChoice.latinChoices.forEach { choice ->
-                            val selected = importedLatin == null && preferences.readerLatinFontChoice == choice
-                            val cached = choice in fontStatus.cachedChoices
-                            val name = if (cached) choice.displayName else "${choice.displayName} ↓"
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (selected) "✓ $name" else name,
-                                        color = palette.primaryInk
-                                    )
-                                },
-                                onClick = {
-                                    showLatinFontMenu = false
-                                    onSelectFont(choice)
-                                }
-                            )
-                        }
-                        fontStatus.importedFonts.forEach { font ->
-                            DropdownMenuItem(
-                                text = { Text(if (importedLatin?.id == font.id) "✓ ${font.displayName}" else font.displayName) },
-                                onClick = {
-                                    showLatinFontMenu = false
-                                    onSelectImportedFont(ReaderFontScript.LATIN, font.id)
-                                }
-                            )
-                        }
-                    }
-                }
+                ReaderFontPicker(
+                    script = ReaderFontScript.LATIN,
+                    label = "English font",
+                    preferences = preferences,
+                    fontStatus = fontStatus,
+                    onSelectFont = onSelectFont,
+                    onSelectImportedFont = onSelectImportedFont,
+                    onImportFont = onImportFont,
+                    menuColor = cardBg
+                )
             }
 
             ReaderBodyStyleControls(preferences, onUpdatePreference)

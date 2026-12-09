@@ -7,13 +7,17 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.huashan.reedflow.ui.ReedFlowRoute
 import app.huashan.reedflow.ui.ReedFlowViewModel
 import app.huashan.reedflow.ui.home.ReedFlowRootApp
+import app.huashan.reedflow.ui.reader.LocalReaderFontPreviews
+import app.huashan.reedflow.ui.reader.ReaderFontPreviews
 import app.huashan.reedflow.ui.theme.AppearanceMode
 import app.huashan.reedflow.ui.theme.ReedFlowTheme
 
@@ -51,8 +55,13 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            val fontPreviews = remember(vm) {
+                ReaderFontPreviews(vm::previewFontFamily, vm::previewImportedFontFamily)
+            }
             ReedFlowTheme(appearanceMode = state.preferences.appearanceMode) {
-                ReedFlowRootApp(viewModel = vm)
+                CompositionLocalProvider(LocalReaderFontPreviews provides fontPreviews) {
+                    ReedFlowRootApp(viewModel = vm)
+                }
             }
         }
     }
