@@ -26,6 +26,16 @@ enum class FeedFilter(val label: String) {
     ALL("ALL")
 }
 
+enum class ArticleSortOrder(val id: String, val label: String) {
+    NEWEST_FIRST("newest_first", "从新到旧 (Newest First)"),
+    OLDEST_FIRST("oldest_first", "从旧到新 (Oldest First)");
+
+    companion object {
+        fun fromId(id: String?): ArticleSortOrder =
+            entries.firstOrNull { it.id == id } ?: NEWEST_FIRST
+    }
+}
+
 enum class SwipeAction(val id: String, val label: String) {
     TOGGLE_READ("toggle_read", "○ Toggle Read"),
     TOGGLE_STAR("toggle_star", "☆ Toggle Star"),
@@ -135,6 +145,7 @@ data class ReaderPreferences(
     val readerTitleCentered: Boolean = false,
     val bionicReadingEnabled: Boolean = false,
     val autoFullTextEnabled: Boolean = false,
+    val articleSortOrder: ArticleSortOrder = ArticleSortOrder.NEWEST_FIRST,
     val markReadOnOpen: Boolean = true,
     val markReadOnScroll: Boolean = false,
     val syncChangedContent: Boolean = true,

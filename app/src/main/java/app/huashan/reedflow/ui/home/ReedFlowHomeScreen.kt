@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.huashan.reedflow.model.AccountProvider
 import app.huashan.reedflow.model.ArticleItem
+import app.huashan.reedflow.model.ArticleSortOrder
 import app.huashan.reedflow.model.FeedFilter
 import app.huashan.reedflow.model.FeedSubscription
 import app.huashan.reedflow.model.FolderGroup
@@ -406,14 +407,16 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     activeScope,
                     state.bottomFilter,
                     state.searchQuery,
-                    state.sessionReadArticleIds
+                    state.sessionReadArticleIds,
+                    state.preferences.articleSortOrder
                 ) {
                     filterTimelineArticles(
                         all = state.articles,
                         scope = activeScope,
                         filter = state.bottomFilter,
                         query = state.searchQuery,
-                        sessionReadIds = state.sessionReadArticleIds
+                        sessionReadIds = state.sessionReadArticleIds,
+                        sortOrder = state.preferences.articleSortOrder
                     )
                 }
                 val authoritativeScopeUnreadCount = remember(
@@ -480,6 +483,9 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                             val next = !state.preferences.markReadOnScroll
                             viewModel.updatePreference { it.copy(markReadOnScroll = next) }
                         },
+                        onSelectSortOrder = { order ->
+                            viewModel.setArticleSortOrder(order, activeScope)
+                        },
                         onToggleSearch = { viewModel.setSearchActive(!state.isSearchActive) },
                         onSearchQueryChange = viewModel::setSearchQuery,
                         onOpenArticle = { art -> viewModel.openArticle(art, activeScope) },
@@ -512,14 +518,16 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                     activeReaderRoute.returnScope,
                     state.bottomFilter,
                     state.searchQuery,
-                    state.sessionReadArticleIds
+                    state.sessionReadArticleIds,
+                    state.preferences.articleSortOrder
                 ) {
                     filterTimelineArticles(
                         all = state.articles,
                         scope = activeReaderRoute.returnScope,
                         filter = state.bottomFilter,
                         query = state.searchQuery,
-                        sessionReadIds = state.sessionReadArticleIds
+                        sessionReadIds = state.sessionReadArticleIds,
+                        sortOrder = state.preferences.articleSortOrder
                     )
                 }
                 val idx = scopeArticles.indexOfFirst { it.id == liveOrRetainedArticle.id }
@@ -1441,6 +1449,7 @@ private fun DateGroupedTimelineScreen(
     onMarkAllRead: () -> Unit,
     onMarkScrolledRead: (List<ArticleItem>) -> Unit,
     onToggleMarkReadOnScroll: () -> Unit,
+    onSelectSortOrder: (ArticleSortOrder) -> Unit,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onOpenArticle: (ArticleItem) -> Unit,
@@ -1457,22 +1466,32 @@ private fun DateGroupedTimelineScreen(
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
     val listState = rememberLazyListState()
     var lastScrolledScope by remember { mutableStateOf<TimelineScope?>(null) }
+    var lastSortOrder by remember { mutableStateOf(state.preferences.articleSortOrder) }
 
-    LaunchedEffect(scope) {
-        if (lastScrolledScope != null && lastScrolledScope != scope) {
+    LaunchedEffect(scope, state.preferences.articleSortOrder) {
+        val sortChanged = lastSortOrder != state.preferences.articleSortOrder
+        if ((lastScrolledScope != null && lastScrolledScope != scope) || sortChanged) {
             listState.scrollToItem(0)
         }
         lastScrolledScope = scope
+        lastSortOrder = state.preferences.articleSortOrder
     }
 
-    val groupedByDate = remember(visibleArticles) {
+    val isOldestFirst = state.preferences.articleSortOrder == ArticleSortOrder.OLDEST_FIRST
+    val groupedByDate = remember(visibleArticles, isOldestFirst) {
         val zone = ZoneId.systemDefault()
         val headerFmt = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.US)
-        visibleArticles.groupBy { item ->
+        val grouped = visibleArticles.groupBy { item ->
             Instant.ofEpochMilli(item.publishedEpochMs)
                 .atZone(zone)
                 .toLocalDate()
-        }.entries.sortedByDescending { it.key }.map { (date, list) ->
+        }.entries
+        val orderedEntries = if (isOldestFirst) {
+            grouped.sortedBy { it.key }
+        } else {
+            grouped.sortedByDescending { it.key }
+        }
+        orderedEntries.map { (date, list) ->
             date.format(headerFmt).uppercase(Locale.US) to list
         }
     }
@@ -1543,13 +1562,16 @@ private fun DateGroupedTimelineScreen(
         authoritativeUnreadCount,
         liveUnreadVisibleCount,
         visibleArticles.size,
-        state.preferences.markReadOnScroll
+        state.preferences.markReadOnScroll,
+        isOldestFirst
     ) {
-        val suffix = if (state.preferences.markReadOnScroll) " · Auto-Read on Scroll" else ""
+        val sortTag = if (isOldestFirst) " · Old → New" else ""
+        val scrollTag = if (state.preferences.markReadOnScroll) " · Auto-Read on Scroll" else ""
+        val suffix = "$sortTag$scrollTag"
         when {
             state.isSyncing -> "Syncing..."
             state.bottomFilter == FeedFilter.UNREAD -> "${numFmt.format(maxOf(authoritativeUnreadCount, liveUnreadVisibleCount))} Unread Items$suffix"
-            state.bottomFilter == FeedFilter.STARRED -> "${numFmt.format(visibleArticles.size)} Starred Items"
+            state.bottomFilter == FeedFilter.STARRED -> "${numFmt.format(visibleArticles.size)} Starred Items$sortTag"
             else -> "${numFmt.format(visibleArticles.size)} Items$suffix"
         }
     }
@@ -1650,6 +1672,30 @@ private fun DateGroupedTimelineScreen(
                                 onClick = {
                                     showOverflowMenu = false
                                     onMarkAllRead()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (!isOldestFirst) "✓ 时间排序：从新到旧 (New → Old)" else "时间排序：从新到旧 (New → Old)",
+                                        color = palette.primaryInk
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onSelectSortOrder(ArticleSortOrder.NEWEST_FIRST)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isOldestFirst) "✓ 时间排序：从旧到新 (Old → New)" else "时间排序：从旧到新 (Old → New)",
+                                        color = palette.primaryInk
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onSelectSortOrder(ArticleSortOrder.OLDEST_FIRST)
                                 }
                             )
                             DropdownMenuItem(
@@ -1948,12 +1994,13 @@ private fun TimelineArticleRowContent(
     }
 }
 
-private fun filterTimelineArticles(
+internal fun filterTimelineArticles(
     all: List<ArticleItem>,
     scope: TimelineScope,
     filter: FeedFilter,
     query: String,
-    sessionReadIds: Set<Long> = emptySet()
+    sessionReadIds: Set<Long> = emptySet(),
+    sortOrder: ArticleSortOrder = ArticleSortOrder.NEWEST_FIRST
 ): List<ArticleItem> {
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now()
@@ -1976,10 +2023,22 @@ private fun filterTimelineArticles(
     }
 
     val q = query.trim()
-    if (q.isEmpty()) return filtered
-    return filtered.filter {
-        it.title.contains(q, ignoreCase = true) ||
-            it.summary.contains(q, ignoreCase = true) ||
-            it.feedTitle.contains(q, ignoreCase = true)
+    val searched = if (q.isEmpty()) {
+        filtered
+    } else {
+        filtered.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.summary.contains(q, ignoreCase = true) ||
+                it.feedTitle.contains(q, ignoreCase = true)
+        }
+    }
+
+    return when (sortOrder) {
+        ArticleSortOrder.NEWEST_FIRST -> searched.sortedWith(
+            compareByDescending<ArticleItem> { it.publishedEpochMs }.thenByDescending { it.id }
+        )
+        ArticleSortOrder.OLDEST_FIRST -> searched.sortedWith(
+            compareBy<ArticleItem> { it.publishedEpochMs }.thenBy { it.id }
+        )
     }
 }

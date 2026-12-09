@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import app.huashan.reedflow.BuildConfig
 import app.huashan.reedflow.engine.BionicReadingFormatter
 import app.huashan.reedflow.model.AccountProvider
+import app.huashan.reedflow.model.ArticleSortOrder
 import app.huashan.reedflow.model.DiscoveredFeedCandidate
 import app.huashan.reedflow.model.MinifluxAuthMode
 import app.huashan.reedflow.model.ReaderPreferences
@@ -582,6 +583,44 @@ fun SettingsAndSyncScreen(
                                         color = palette.primaryInk
                                     )
                                     CapsuleActionButton("A+", primary = false) { onStepFontSize(1f) }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(18.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text("ARTICLE SORT ORDER (发布时间排序)", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.inputBg)
+                                    .padding(3.dp)
+                            ) {
+                                listOf(
+                                    ArticleSortOrder.NEWEST_FIRST to "从新到旧 (New → Old)",
+                                    ArticleSortOrder.OLDEST_FIRST to "从旧到新 (Old → New)"
+                                ).forEach { (order, label) ->
+                                    val selected = preferences.articleSortOrder == order
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (selected) palette.readerBg else Color.Transparent)
+                                            .clickable {
+                                                onUpdatePreference { it.copy(articleSortOrder = order) }
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) palette.primaryInk else palette.secondaryInk
+                                        )
+                                    }
                                 }
                             }
 

@@ -217,6 +217,7 @@ class FeedFilterTest {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.6", "v0.1-beta.7"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.7", "v0.1-beta.8"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.8", "v0.1-beta.9"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.9", "v0.1-beta.10"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -382,5 +383,95 @@ class FeedFilterTest {
         assertFalse(reset.readerTitleCentered)
         // Non-appearance workflow setting remains preserved
         assertTrue(reset.markReadOnScroll)
+    }
+
+    @Test
+    fun `timeline articles sort from newest to oldest by default and from oldest to newest when selected`() {
+        val defaults = app.huashan.reedflow.model.ReaderPreferences()
+        assertEquals(ArticleSortOrder.NEWEST_FIRST, defaults.articleSortOrder)
+
+        val items = listOf(
+            ArticleItem(
+                id = 2L,
+                accountId = 1L,
+                remoteId = "2",
+                feedId = 10L,
+                feedTitle = "虎扑",
+                feedIconUrl = "",
+                folderTitle = "足球",
+                title = "中午的文章",
+                author = "",
+                articleUrl = "",
+                summary = "",
+                contentHtml = "",
+                fullContentHtml = null,
+                thumbnailUrl = null,
+                publishedEpochMs = 2_000_000L,
+                changedAt = "",
+                readingMinutes = 1,
+                isUnread = true,
+                isStarred = false
+            ),
+            ArticleItem(
+                id = 1L,
+                accountId = 1L,
+                remoteId = "1",
+                feedId = 10L,
+                feedTitle = "虎扑",
+                feedIconUrl = "",
+                folderTitle = "足球",
+                title = "最早的文章",
+                author = "",
+                articleUrl = "",
+                summary = "",
+                contentHtml = "",
+                fullContentHtml = null,
+                thumbnailUrl = null,
+                publishedEpochMs = 1_000_000L,
+                changedAt = "",
+                readingMinutes = 1,
+                isUnread = true,
+                isStarred = false
+            ),
+            ArticleItem(
+                id = 3L,
+                accountId = 1L,
+                remoteId = "3",
+                feedId = 10L,
+                feedTitle = "虎扑",
+                feedIconUrl = "",
+                folderTitle = "足球",
+                title = "最新的文章",
+                author = "",
+                articleUrl = "",
+                summary = "",
+                contentHtml = "",
+                fullContentHtml = null,
+                thumbnailUrl = null,
+                publishedEpochMs = 3_000_000L,
+                changedAt = "",
+                readingMinutes = 1,
+                isUnread = true,
+                isStarred = false
+            )
+        )
+
+        val newestFirst = app.huashan.reedflow.ui.home.filterTimelineArticles(
+            all = items,
+            scope = TimelineScope.AllUnread,
+            filter = FeedFilter.UNREAD,
+            query = "",
+            sortOrder = ArticleSortOrder.NEWEST_FIRST
+        )
+        assertEquals(listOf(3L, 2L, 1L), newestFirst.map { it.id })
+
+        val oldestFirst = app.huashan.reedflow.ui.home.filterTimelineArticles(
+            all = items,
+            scope = TimelineScope.AllUnread,
+            filter = FeedFilter.UNREAD,
+            query = "",
+            sortOrder = ArticleSortOrder.OLDEST_FIRST
+        )
+        assertEquals(listOf(1L, 2L, 3L), oldestFirst.map { it.id })
     }
 }

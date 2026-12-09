@@ -459,7 +459,9 @@ class CloudAndLocalSyncCoordinator(
                 runCatching { flushAccountPendingQueue(acctId) }
             }
             val accountsById = database.getAccounts().associateBy { it.id }
-            val syncChanged = preferencesStore.state.value.syncChangedContent
+            val currentPrefs = preferencesStore.state.value
+            val syncChanged = currentPrefs.syncChangedContent
+            val oldestFirst = currentPrefs.articleSortOrder == app.huashan.reedflow.model.ArticleSortOrder.OLDEST_FIRST
             for (feed in targetFeeds.take(12)) {
                 val acct = accountsById[feed.accountId] ?: continue
                 if (acct.provider != AccountProvider.MINIFLUX || !acct.isEnabled) continue
@@ -472,7 +474,8 @@ class CloudAndLocalSyncCoordinator(
                         username = acct.username,
                         credentialValue = cred,
                         feedRemoteId = feed.remoteId,
-                        limit = 200
+                        limit = 200,
+                        oldestFirst = oldestFirst
                     )
                     val records = entries.map { entry ->
                         ReedFlowDatabase.IncomingEntryRecord(

@@ -324,12 +324,14 @@ class MinifluxSyncClient(
         username: String,
         credentialValue: String,
         feedRemoteId: String,
-        limit: Int = 200
+        limit: Int = 200,
+        oldestFirst: Boolean = false
     ): List<MinifluxRemoteEntry> {
         val base = normalizeBaseUrl(serverUrl)
         val numericId = feedRemoteId.toLongOrNull() ?: return emptyList()
+        val dir = if (oldestFirst) "asc" else "desc"
         val pageObj = getJsonObject(
-            url = "$base/v1/feeds/$numericId/entries?status=unread&order=published_at&direction=desc&limit=$limit",
+            url = "$base/v1/feeds/$numericId/entries?status=unread&order=published_at&direction=$dir&limit=$limit",
             authMode = authMode,
             username = username,
             credentialValue = credentialValue

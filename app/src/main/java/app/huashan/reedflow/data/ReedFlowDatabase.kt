@@ -473,8 +473,13 @@ class ReedFlowDatabase(context: Context) :
         bumpRevision()
     }
 
-    fun getArticles(limit: Int = 500): List<ArticleItem> {
+    fun getArticles(limit: Int = 500, oldestFirst: Boolean = false): List<ArticleItem> {
         val out = mutableListOf<ArticleItem>()
+        val orderClause = if (oldestFirst) {
+            "e.published_ms ASC, e.id ASC"
+        } else {
+            "e.published_ms DESC, e.id DESC"
+        }
         readableDatabase.rawQuery(
             """
             SELECT e.id, e.account_id, e.remote_id, e.feed_id, f.title, f.icon_url, f.folder_title,
@@ -482,7 +487,7 @@ class ReedFlowDatabase(context: Context) :
                    e.thumbnail_url, e.published_ms, e.changed_at, e.reading_minutes, e.is_unread, e.is_starred
             FROM entries e
             JOIN feeds f ON f.id = e.feed_id
-            ORDER BY e.published_ms DESC, e.id DESC
+            ORDER BY $orderClause
             LIMIT ?
             """.trimIndent(),
             arrayOf(limit.toString())

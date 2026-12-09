@@ -1,6 +1,7 @@
 package app.huashan.reedflow.data
 
 import android.content.Context
+import app.huashan.reedflow.model.ArticleSortOrder
 import app.huashan.reedflow.model.ReaderPreferences
 import app.huashan.reedflow.model.SwipeAction
 import app.huashan.reedflow.ui.theme.AppearanceMode
@@ -55,6 +56,7 @@ class PreferencesStore(context: Context) {
             readerTitleCentered = prefs.getBoolean("reader_title_centered", false),
             bionicReadingEnabled = prefs.getBoolean("bionic_reading", false),
             autoFullTextEnabled = prefs.getBoolean("auto_full_text", false),
+            articleSortOrder = ArticleSortOrder.fromId(prefs.getString("article_sort_order", ArticleSortOrder.NEWEST_FIRST.id)),
             markReadOnOpen = prefs.getBoolean("mark_read_on_open", true),
             markReadOnScroll = prefs.getBoolean("mark_read_on_scroll", false),
             syncChangedContent = prefs.getBoolean("sync_changed_content", true),
@@ -83,6 +85,7 @@ class PreferencesStore(context: Context) {
             .putBoolean("reader_title_centered", next.readerTitleCentered)
             .putBoolean("bionic_reading", next.bionicReadingEnabled)
             .putBoolean("auto_full_text", next.autoFullTextEnabled)
+            .putString("article_sort_order", next.articleSortOrder.id)
             .putBoolean("mark_read_on_open", next.markReadOnOpen)
             .putBoolean("mark_read_on_scroll", next.markReadOnScroll)
             .putBoolean("sync_changed_content", next.syncChangedContent)

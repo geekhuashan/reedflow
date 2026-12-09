@@ -14,6 +14,7 @@ import app.huashan.reedflow.data.ReedFlowDatabase
 import app.huashan.reedflow.engine.FeedAndOpmlParser
 import app.huashan.reedflow.model.AccountProvider
 import app.huashan.reedflow.model.ArticleItem
+import app.huashan.reedflow.model.ArticleSortOrder
 import app.huashan.reedflow.model.DiscoveredFeedCandidate
 import app.huashan.reedflow.model.FeedFilter
 import app.huashan.reedflow.model.FeedSubscription
@@ -287,7 +288,10 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     ) { _, prefs, fontStatus, tr ->
         val accounts = database.getAccounts()
         val allFeeds = database.getFeedsWithUnreadCounts()
-        val allArticles = database.getArticles(limit = 1500)
+        val allArticles = database.getArticles(
+            limit = 2500,
+            oldestFirst = prefs.articleSortOrder == ArticleSortOrder.OLDEST_FIRST
+        )
 
         val minifluxCount = accounts.count { it.provider == AccountProvider.MINIFLUX }
         val visibleAccounts = accounts.filter { acct ->
@@ -448,12 +452,27 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 searchQuery = ""
             )
         }
-        // Hydrate older unread entries on demand if server unread counter exceeds locally cached entries
+        // Hydrate unread entries on demand (respecting active sort direction asc/desc)
+        hydrateScopeOnDemand(scope)
+    }
+
+    fun setArticleSortOrder(order: ArticleSortOrder, activeScope: TimelineScope? = null) {
+        if (preferencesStore.state.value.articleSortOrder == order) return
+        preferencesStore.update { it.copy(articleSortOrder = order) }
+        transient.update { it.copy(sessionReadArticleIds = emptySet()) }
+        if (activeScope != null) {
+            hydrateScopeOnDemand(activeScope)
+        }
+    }
+
+    private fun hydrateScopeOnDemand(scope: TimelineScope) {
         viewModelScope.launch {
             val allFeeds = database.getFeedsWithUnreadCounts()
+            val acctFilter = transient.value.activeAccountId
+            val scopedFeeds = if (acctFilter != null) allFeeds.filter { it.accountId == acctFilter } else allFeeds
             val targetFeeds = when (scope) {
-                is TimelineScope.Feed -> allFeeds.filter { it.id == scope.feedId && it.unreadCount > 0 }
-                is TimelineScope.Folder -> allFeeds.filter {
+                is TimelineScope.Feed -> scopedFeeds.filter { it.id == scope.feedId && it.unreadCount > 0 }
+                is TimelineScope.Folder -> scopedFeeds.filter {
                     it.folderTitle.equals(scope.folderName, ignoreCase = true) && it.unreadCount > 0
                 }
                 else -> emptyList()
