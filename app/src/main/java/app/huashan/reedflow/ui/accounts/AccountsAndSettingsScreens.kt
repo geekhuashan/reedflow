@@ -100,6 +100,10 @@ import app.huashan.reedflow.ui.theme.ReaderFontChoice
 import app.huashan.reedflow.ui.theme.sheetBg
 import java.io.File
 import java.util.Locale
+import app.huashan.reedflow.sync.ReadLaterFieldKind
+import app.huashan.reedflow.sync.ReadLaterService
+import app.huashan.reedflow.sync.ReadLaterServiceState
+import androidx.compose.runtime.mutableStateMapOf
 
 private enum class SettingsSubPage(val title: String) {
     ROOT("Settings"),
@@ -147,6 +151,10 @@ fun SettingsAndSyncScreen(
     onOpenPrivacyAndLicenses: () -> Unit,
     onSaveGithubToken: (String) -> Unit,
     onSaveStandaloneReadwiseToken: (String) -> Unit,
+    readLaterSettings: Map<ReadLaterService, ReadLaterServiceState> = emptyMap(),
+    onSaveReadLater: (ReadLaterService, Map<String, String>) -> Unit = { _, _ -> },
+    onSetReadLaterEnabled: (ReadLaterService, Boolean) -> Unit = { _, _ -> },
+    onRemoveReadLater: (ReadLaterService) -> Unit = {},
     onCheckSelfUpdate: () -> Unit,
     onDownloadUpdate: (GithubReleaseUpdate) -> Unit,
     onInstallDownloadedApk: (File) -> Unit
@@ -154,6 +162,7 @@ fun SettingsAndSyncScreen(
     var subPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var showTokenDialog by remember { mutableStateOf(false) }
     var showReadwiseTokenDialog by remember { mutableStateOf(false) }
+    var readLaterDialogService by remember { mutableStateOf<ReadLaterService?>(null) }
     var accountToManage by remember { mutableStateOf<SyncAccount?>(null) }
 
     // Only intercept back when drilled into a Settings sub-page; at ROOT, ReedFlowRootApp's
@@ -385,8 +394,8 @@ fun SettingsAndSyncScreen(
                                 Spacer(modifier = Modifier.height(10.dp))
 
                                 SettingValueRow(
-                                    title = "GitHub Read-Only Token",
-                                    valueLabel = if (hasGithubUpdateToken) "Configured (Keystore) ›" else "Set Token ›",
+                                    title = "GitHub Token (Optional)",
+                                    valueLabel = if (hasGithubUpdateToken) "Configured (Keystore) ›" else "Optional ›",
                                     onClick = { showTokenDialog = true }
                                 )
 
@@ -834,6 +843,31 @@ fun SettingsAndSyncScreen(
                             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                             Spacer(modifier = Modifier.height(16.dp))
 
+                            Text("READ LATER · 星标时同时发送", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            ReadLaterService.entries.forEach { service ->
+                                val serviceState = readLaterSettings[service] ?: ReadLaterServiceState()
+                                SettingValueRow(
+                                    title = service.displayName,
+                                    valueLabel = when {
+                                        !serviceState.configured -> "Set Up ›"
+                                        serviceState.enabled -> "On ›"
+                                        else -> "Off ›"
+                                    },
+                                    onClick = { readLaterDialogService = service }
+                                )
+                            }
+                            Text(
+                                text = "Starring an article sends it to every service that is on. Pocket shut down in 2025 and is no longer available.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.mutedInk,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                            )
+
+                            Spacer(modifier = Modifier.height(18.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                            Spacer(modifier = Modifier.height(16.dp))
+
                             Text("OPML 2.0 PORTABILITY", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
                             Spacer(modifier = Modifier.height(10.dp))
                             SettingValueRow(
@@ -890,6 +924,83 @@ fun SettingsAndSyncScreen(
                     TextButton(onClick = { accountToManage = null }) {
                         Text("Done", color = palette.primaryInk)
                     }
+                }
+            }
+        )
+    }
+
+    readLaterDialogService?.let { service ->
+        val serviceState = readLaterSettings[service] ?: ReadLaterServiceState()
+        val inputs = remember(service) {
+            mutableStateMapOf<String, String>().apply { putAll(serviceState.publicValues) }
+        }
+        AlertDialog(
+            onDismissRequest = { readLaterDialogService = null },
+            containerColor = palette.readerBg,
+            title = { Text(service.displayName, color = palette.primaryInk) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(service.hint, style = MaterialTheme.typography.labelMedium, color = palette.mutedInk)
+                    service.fields.forEach { field ->
+                        Text(field.label, style = MaterialTheme.typography.labelMedium, color = palette.secondaryInk)
+                        if (field.kind == ReadLaterFieldKind.CHOICE) {
+                            val current = inputs[field.key] ?: field.choices.first()
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                field.choices.forEach { choice ->
+                                    CapsuleActionButton(choice, primary = choice == current) {
+                                        inputs[field.key] = choice
+                                    }
+                                }
+                            }
+                        } else {
+                            val savedSecret = field.kind == ReadLaterFieldKind.SECRET && field.key in serviceState.storedSecrets
+                            MonochromeInputBox(
+                                value = inputs[field.key].orEmpty(),
+                                placeholder = if (savedSecret) "Saved · leave empty to keep" else field.placeholder,
+                                keyboardType = when (field.kind) {
+                                    ReadLaterFieldKind.URL -> KeyboardType.Uri
+                                    ReadLaterFieldKind.SECRET -> KeyboardType.Password
+                                    else -> KeyboardType.Text
+                                },
+                                masked = field.kind == ReadLaterFieldKind.SECRET,
+                                singleLine = field.kind != ReadLaterFieldKind.MULTILINE,
+                                onValueChange = { inputs[field.key] = it }
+                            )
+                        }
+                    }
+                    if (serviceState.configured) {
+                        MonochromeToggleRow(
+                            title = "Send Starred Articles",
+                            subtitle = "星标时发送到 ${service.displayName}",
+                            checked = serviceState.enabled,
+                            onCheckedChange = { on -> onSetReadLaterEnabled(service, on) }
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                if (serviceState.configured) {
+                    TextButton(onClick = {
+                        onRemoveReadLater(service)
+                        readLaterDialogService = null
+                    }) {
+                        Text("Remove", color = palette.mutedInk)
+                    }
+                } else {
+                    TextButton(onClick = { readLaterDialogService = null }) {
+                        Text("Cancel", color = palette.secondaryInk)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSaveReadLater(service, inputs.toMap())
+                    readLaterDialogService = null
+                }) {
+                    Text(if (service.canVerify) "Test & Save" else "Save", color = palette.primaryInk)
                 }
             }
         )
@@ -956,11 +1067,11 @@ fun SettingsAndSyncScreen(
         AlertDialog(
             onDismissRequest = { showTokenDialog = false },
             containerColor = palette.readerBg,
-            title = { Text("GitHub Read-Only Token", color = palette.primaryInk) },
+            title = { Text("GitHub Token (Optional)", color = palette.primaryInk) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "For private repo geekhuashan/reedflow: create a Fine-Grained Personal Access Token with Contents: Read-only permission. Encrypted via Android Keystore.",
+                        text = "Updates and fonts download without a token. Add one only if the repository is private or you hit GitHub's rate limit: a Fine-Grained token with Contents: Read-only. Encrypted via Android Keystore.",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.mutedInk
                     )
@@ -1977,6 +2088,8 @@ private fun MonochromeInputBox(
     value: String,
     placeholder: String,
     keyboardType: KeyboardType = KeyboardType.Text,
+    masked: Boolean = false,
+    singleLine: Boolean = true,
     onValueChange: (String) -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
@@ -1990,7 +2103,9 @@ private fun MonochromeInputBox(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            singleLine = true,
+            singleLine = singleLine,
+            minLines = if (singleLine) 1 else 3,
+            visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             textStyle = TextStyle(color = palette.primaryInk, fontSize = 16.sp),
             cursorBrush = SolidColor(palette.primaryInk),

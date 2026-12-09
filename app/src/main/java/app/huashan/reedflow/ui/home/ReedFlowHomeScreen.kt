@@ -164,6 +164,7 @@ private fun ReedFlowRoute.modalDepth(): Int = when (this) {
 @Composable
 fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
     val state by viewModel.uiState.collectAsState()
+    val readLaterSettings by viewModel.readLaterSettings.collectAsState()
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importReaderFont(uri)
     }
@@ -759,6 +760,10 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                                     onOpenPrivacyAndLicenses = { viewModel.navigateTo(ReedFlowRoute.PrivacyAndLicenses) },
                                     onSaveGithubToken = viewModel::saveGithubUpdateToken,
                                     onSaveStandaloneReadwiseToken = viewModel::saveStandaloneReadwiseToken,
+                                    readLaterSettings = readLaterSettings,
+                                    onSaveReadLater = viewModel::saveReadLaterService,
+                                    onSetReadLaterEnabled = viewModel::setReadLaterServiceEnabled,
+                                    onRemoveReadLater = viewModel::removeReadLaterService,
                                     onCheckSelfUpdate = viewModel::checkSelfUpdate,
                                     onDownloadUpdate = viewModel::downloadAndInstallUpdate,
                                     onInstallDownloadedApk = viewModel::installDownloadedUpdate

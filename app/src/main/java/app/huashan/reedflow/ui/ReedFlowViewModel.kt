@@ -79,6 +79,12 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import app.huashan.reedflow.sync.ReadLaterClient
+import app.huashan.reedflow.sync.ReadLaterService
+import app.huashan.reedflow.sync.ReadLaterServiceState
+import app.huashan.reedflow.sync.ReadLaterStore
+import app.huashan.reedflow.sync.sendToEnabledReadLaterServices
+import kotlinx.coroutines.async
 
 sealed interface ReedFlowRoute {
     data object AccountsHub : ReedFlowRoute
@@ -511,6 +517,11 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     val bitmapLoader = RemoteBitmapLoader(imageHttpClient)
     private val database = ReedFlowDatabase(application)
     private val vault = CredentialVault(application)
+    private val readLaterStore = ReadLaterStore(application, vault)
+    private val readLaterClient = ReadLaterClient(httpClient)
+
+    /** Read-later services (Instapaper, Raindrop.io, Wallabag, custom request) for the Settings page. */
+    val readLaterSettings: StateFlow<Map<ReadLaterService, ReadLaterServiceState>> = readLaterStore.state
     private val iconCacheDir = File(application.filesDir, "feed_icons").apply { mkdirs() }
     private val preferencesStore = PreferencesStore(application)
     private val fontManager = ReaderFontManager(application, httpClient)
@@ -1206,17 +1217,27 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         flushPendingAsync(article.accountId)
         if (nextStarred) {
             viewModelScope.launch {
-                val res = syncCoordinator.autoSaveStarredArticleToReadwise(article)
-                res.fold(
-                    onSuccess = { saved ->
-                        if (saved) {
-                            transient.update { it.copy(statusMessage = "★ Saved to Readwise Reader") }
-                        }
-                    },
-                    onFailure = { err ->
-                        transient.update { it.copy(statusMessage = "Readwise save error: ${err.message}") }
-                    }
+                val readwise = async { syncCoordinator.autoSaveStarredArticleToReadwise(article) }
+                val others = async {
+                    sendToEnabledReadLaterServices(readLaterStore, readLaterClient, article.articleUrl, article.title)
+                }
+                val saved = mutableListOf<String>()
+                val errors = mutableListOf<String>()
+                readwise.await().fold(
+                    onSuccess = { if (it) saved += "Readwise Reader" },
+                    onFailure = { errors += "Readwise: ${it.message}" }
                 )
+                others.await().forEach { (service, result) ->
+                    result.fold(
+                        onSuccess = { saved += service.displayName },
+                        onFailure = { errors += "${service.displayName}: ${it.message}" }
+                    )
+                }
+                val message = buildList {
+                    if (saved.isNotEmpty()) add("★ Saved to ${saved.joinToString(", ")}")
+                    if (errors.isNotEmpty()) add("Not saved — ${errors.joinToString("; ")}")
+                }.joinToString(" · ")
+                if (message.isNotEmpty()) transient.update { it.copy(statusMessage = message) }
             }
         }
     }
@@ -1567,6 +1588,38 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+    }
+
+    /** Verifies (where the service allows it) and saves a read-later service, then turns it on. */
+    fun saveReadLaterService(service: ReadLaterService, input: Map<String, String>) {
+        val values = readLaterStore.merged(service, input)
+        val missing = service.fields.firstOrNull { it.required && values[it.key].isNullOrBlank() }
+        if (missing != null) {
+            transient.update { it.copy(statusMessage = "${service.displayName}: ${missing.label} is required") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { readLaterClient.verify(service, values) }.fold(
+                onSuccess = {
+                    readLaterStore.save(service, values)
+                    transient.update {
+                        it.copy(statusMessage = "${service.displayName} is on — starred articles will be sent there")
+                    }
+                },
+                onFailure = { err ->
+                    transient.update { it.copy(statusMessage = "${service.displayName}: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun setReadLaterServiceEnabled(service: ReadLaterService, enabled: Boolean) {
+        readLaterStore.setEnabled(service, enabled)
+    }
+
+    fun removeReadLaterService(service: ReadLaterService) {
+        readLaterStore.remove(service)
+        transient.update { it.copy(statusMessage = "Removed ${service.displayName}") }
     }
 
     fun saveStandaloneReadwiseToken(rawToken: String) {

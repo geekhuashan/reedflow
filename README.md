@@ -1,79 +1,73 @@
 # ReedFlow
 
-面向 **Google Play** 打造的高品质纯原生 Android RSS 阅读器（`app.huashan.reedflow`），致敬经典极简阅读流与纸感排版体验。
+一款受 Reeder 启发的 Android RSS 阅读器。
 
-## 核心设计目标（已于 Stitch 定稿）
+*A Reeder-inspired RSS reader for Android, with Readwise Reader built in. Kotlin + Jetpack Compose, GPL-3.0.*
 
-1. **纯正无彩色极简灰阶（Pure Monochrome Gray）**：零彩色品牌大按钮、零套娃白卡片框；三阶哑光灰（`#EBEBEB` 订阅层 / `#F6F6F6` 日期分组列表层 / `#FAFAFA` 正文阅读层）与暗色夜间版（`#161618` / `#121214` / Pure OLED），界面唯一色彩仅来自订阅源 16px Favicon 与右侧 56×56 缩略图。
-2. **阅读字体**：默认内置 Adobe 思源黑体简体中文版（`Source Han Sans CN`）。备用中英文字体按需下载，亦可导入本机字体，并独立调整正文粗体和斜体。
-2. **直觉化单手手势与顶栏四键**：底部三态切换条（`☆` / `[ ● UNREAD ]` / `☰`），列表右滑切换已读、左滑切换星标；正文页顶栏保留完整四键（`○` 未读、`☆` 星标、`BR` 英文仿生阅读词首加粗、`☰` 全文净化抽取）。
-3. **Miniflux 原生一等公民 + 多源兼容**：
-   - **Miniflux 原生 REST API v1**（`X-Auth-Token` / Basic Auth）：直连 `/v1/entries` 与 `/v1/feeds`，基于 `changed_at` / 正文长度自动刷新服务端 `crawler` 补抓后的全文，彻底消除 GReader 协议未读数漂移与旧摘要死缓存问题。
-   - **本地离线 RSS/Atom/JSON Feed + OPML 导入导出**：免登录开箱即用，保障离线秒开与 Google Play 提审体验。
-   - **Feedbin & Inoreader 云账号同步**：面向 Google Play 通用订阅用户。
-4. **Google Play 合规与轻量交付**：原生 Kotlin + Jetpack Compose 构建，默认适配 Android 15+ Edge-to-Edge 全屏规范、Android Keystore 凭据加密、R8 深度体积压缩与 `.aab`（Android App Bundle）分发。
+## 为什么做它
 
-## 工程结构
+我一直很喜欢 Reeder，可在 Android 上找一款体验一样的阅读器，找了十多年也没找到。现在有了 AI，我自己做出了一款满意的，开源出来给大家用。
 
-```text
-reedflow/
-├── AGENTS.md                 # 工作区协作、隐私防护与 Google Play 合规约定
-├── README.md                 # 项目说明与构建指南
-├── gradle/libs.versions.toml # Gradle Version Catalog 依赖版本集中管理
-├── scripts/build-release.sh  # 本机离线 Upload Key 生成与签名 AAB/APK 打包脚本
-└── app/
-    ├── build.gradle.kts      # 应用构建配置（minSdk 26 / targetSdk 35 / R8 / Signing）
-    ├── proguard-rules.pro    # Release 混淆规则
-    └── src/
-        ├── main/java/app/huashan/reedflow/
-        │   ├── MainActivity.kt
-        │   ├── model/        # 订阅源、文章条目与三态过滤领域模型
-        │   └── ui/           # 纸感主题（theme/）与主阅读流界面（home/）
-        └── test/java/app/huashan/reedflow/
-            └── model/        # 领域逻辑单元测试
-```
+我平时也离不开 Readwise，所以 ReedFlow 可以直接连 Readwise Reader 账号读里面的文章，在 RSS 里点个星标就能顺手存进 Readwise。
 
-## 阅读字体和下载来源
+## 功能
+
+**阅读**
+- Reeder 式的三层结构：订阅源 → 按日期分组的文章列表 → 正文，左右滑动标已读、加星标，下拉刷新。
+- 纸感单色界面，浅色、深色和纯黑 OLED 三种外观。
+- 正文排版：标题、列表、引用、表格、代码、斜体、高亮都按原文显示，Readwise 摘要里的 Markdown 也会渲染。
+- 全文提取、仿生阅读（Bionic Reading，英文词首加粗）、滚动自动标已读。
+
+**订阅与同步**
+- 本机 RSS / Atom / JSON Feed，免登录；支持 OPML 导入导出。
+- Miniflux（自建，原生 API）、Feedbin、Inoreader 账号同步。
+- Readwise Reader：账号直连，阅读 Inbox / Later / Archive 和资料库；读完自动归档。
+
+**稍后读**
+- 星标时自动发送到 Readwise Reader，也可以同时发到 Instapaper、Raindrop.io、Wallabag，或者你自己定义的 HTTP 请求。
+- Pocket 已在 2025 年关停，不再支持。
+
+**字体**
+- 默认思源黑体，内置在安装包里；其他中英文字体按需下载，也能导入自己的字体文件。
+- 中文和英文可以分开选（Android 10 及以上），正文可单独开粗体和斜体。
+
+**隐私**
+- 所有账号凭据用 Android Keystore 加密保存在本机。
+- 没有统计、广告或追踪。
+
+## 下载
+
+从 [Releases](https://github.com/geekhuashan/reedflow/releases) 下载最新的 `ReedFlow-vX.Y-android-arm64-v8a.apk`，系统要求 Android 8.0 及以上（arm64）。之后在 App 的 **Settings → About ReedFlow → Check Now** 里就能在线升级，每次都会校验 SHA-256，并且签名必须与当前安装的一致。
+
+## 阅读字体
 
 在 **Settings & Sync → Reading** 管理字体，也可在文章顶部的 **⋯** 菜单即时切换。思源黑体随安装包提供，霞鹜文楷、思源宋体、朱雀仿宋和英文库点击后下载并缓存，可离线使用。
 
 - 中文使用 [Adobe 思源黑体](https://github.com/adobe-fonts/source-han-sans/tree/2.005R)、[Adobe 思源宋体](https://github.com/adobe-fonts/source-han-serif/tree/2.003R)、[霞鹜文楷屏幕阅读版](https://github.com/lxgw/LxgwWenKai-Screen/releases/tag/v1.530)、[朱雀仿宋](https://github.com/TrionesType/zhuque/releases/tag/v0.212)以及原有资源圆体。MiSans 从[小米官网](https://hyperos.mi.com/font/zh/)下载后导入。
 - 英文包括 Roboto、Poppins、Open Sans、Lato、Montserrat、Inter、Source Serif 4、Playfair Display 和 JetBrains Mono，以及原有的 Literata、Lora、IBM Plex Sans、Atkinson Hyperlegible。Android 10 及以上可在同一篇文章里单独选英文款式。
-- [字体清单](app/src/main/java/app/huashan/reedflow/ui/theme/ReaderFontManager.kt)记录每个自动下载文件的版本、来源和 SHA-256。新版清单使用作者或 Google Fonts 的固定版本。已有资源圆体仍通过本仓库的私有 `fonts-1` Release 获取，需要 GitHub 只读授权。旧版已缓存的 Noto Serif SC 仍可读取。
+- [字体清单](app/src/main/java/app/huashan/reedflow/ui/theme/ReaderFontManager.kt)记录每个自动下载文件的版本、来源和 SHA-256。新版清单使用作者或 Google Fonts 的固定版本。资源圆体放在本仓库的 `fonts-1` Release 里（原样文件 + OFL 许可证），直接下载即可。旧版已缓存的 Noto Serif SC 仍可读取。
 - 自定义字体通过 **Import font file…** 导入 `.ttf`、`.otf` 或 `.ttc`，字体集合使用第一张字体。导入文件留在设备上，清理下载缓存不会删除。文章正文设置 **Bold body text** 和 **Italic body text** 可独立开启。
 
-## 本机开发与构建命令
+## 从源码构建
 
-本机（Mac mini M4）工具链环境变量：
-
-```bash
-export JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"
-export ANDROID_HOME="/opt/homebrew/share/android-commandlinetools"
-```
-
-常用命令（双渠道隔离：`github` 直装在线更新版 vs `play` Google Play 纯净商店版）：
+需要 JDK 21 和 Android SDK（compileSdk 36）。
 
 ```bash
-# 1. 运行双渠道单元测试
-./gradlew testGithubDebugUnitTest testPlayDebugUnitTest
-
-# 2. 编译双渠道签名发布包（同时产出 arm64-v8a APK + SHA-256 + Google Play 纯净 AAB）
-./scripts/build-release.sh
-
-# 3. 推送已审阅的 main 分支后，一键发布 GitHub Release（供手机下载与 App 内在线 OTA 更新）
-./scripts/publish-github-release.sh
+./gradlew testGithubDebugUnitTest testPlayDebugUnitTest   # 单元测试
+./gradlew assembleGithubDebug                              # 调试版 APK
 ```
 
-> **在线更新使用方法（私有仓库 `geekhuashan/reedflow`）**：
-> 1. 首次在手机浏览器登录 GitHub 打开 Release 页面下载安装 `ReedFlow-v1.0.0-android-arm64-v8a.apk`。
-> 2. 打开 App 进入 **Settings & Sync → GitHub Read-Only Token**，粘贴一枚仅对 `geekhuashan/reedflow` 开启 `Contents: Read-only` 的 GitHub Fine-Grained Token（由 Android Keystore 硬件加密保存）。
-> 3. 以后每次本机改完代码运行 `./scripts/publish-github-release.sh` 发新版本（如 `v1.0.1`），手机点 **Check Now → Update** 即可自动校验 SHA-256 并原地覆盖升级（保留全部订阅与 Miniflux 登录状态）。
-> 4. `play` 渠道（`ReedFlow-vX.Y.Z-google-play.aab`）自动剥离 `REQUEST_INSTALL_PACKAGES` 权限与自更新入口，100% 符合 Google Play 商店审核政策。
+有两个渠道：`github` 带应用内更新，`play` 去掉了自更新和安装权限，用于 Google Play。
 
-## Google Play 上架路线图
+签名发布包用 `./scripts/build-release.sh` 构建。首次运行会在 `.private/android-keystore/` 生成你自己的签名密钥，这个目录已被 `.gitignore` 排除，不要提交。自己构建的版本签名和官方 Release 不同，两者不能互相覆盖安装。
 
-- [x] **M0 · 工程与合规基线**：确定 `app.huashan.reedflow` 包名、Kotlin + Jetpack Compose 工程骨架、Edge-to-Edge、R8 混淆与本地 `.private/` Upload Keystore 隔离方案。
-- [x] **M1 · 本地离线引擎与开源字体体系**：WAL 本地 SQLite 数据库、WorkManager 定时拉取、RSS 2.0 / Atom / JSON Feed 解析、网页 Feed 智能嗅探、OPML 2.0 导入导出、正文内置思源黑体（`SIL OFL 1.1`）与中英文字体按需下载缓存。
-- [x] **M2 · 沉浸阅读器与 120Hz 手势**：无框三阶哑光灰（Light / Matte Dark / Pure OLED）、日期分组时间线、阻尼左右滑动手势（已读/星标）、正文顶栏四键（`○` 未读、`☆` 星标、`BR` 英文仿生阅读加粗、`☰` 全文净化抽取）。
-- [x] **M3 · Miniflux 原生一等公民与多云端同步**：Miniflux 原生 REST API v1（`X-Auth-Token` / Basic Auth、`changed_at` 补抓全文刷新、服务端 `fetch-content`、权威未读对账）、Feedbin 与 Inoreader 账号同步（凭据经 Android Keystore AES-256-GCM 硬件加密）。
-- [ ] **M4 · Google Play Console 提审发布**：上传 `.private/releases/reedflow-release.aab`（12 MB，安装包约 9.4 MB）、填写 Play Data Safety 零追踪声明、上传 8 屏多尺寸商店截图与 Closed Testing / Production 发布。
+## 参与
+
+欢迎提 Issue 和 Pull Request。提交前请跑一遍单元测试，代码和测试里不要放真实的账号或令牌（测试请用 `NOT_A_REAL_TOKEN` 这类占位符）。
+
+## 许可
+
+- 代码：[GNU GPL v3.0](LICENSE)。
+- 字体：各自的许可证，见上面的字体来源；内置的思源黑体使用 SIL Open Font License 1.1。
+
+ReedFlow 是独立项目，与 Reeder 及其开发者没有任何关联。Reeder 是其所有者的商标。

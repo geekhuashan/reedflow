@@ -34,9 +34,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipInputStream
 
 /**
- * A font stored as an asset of a release in the app's own (private) GitHub repository. It is
- * downloaded through the GitHub API with the same read-only token used for app updates, and
- * checked against [sha256].
+ * A font stored as an asset of a release in the app's own GitHub repository (`fonts-1`). It is
+ * downloaded from the public release URL, or through the GitHub API when a read-only token is set
+ * (needed only while the repository is private), and checked against [sha256].
  */
 data class GithubReleaseFontAsset(
     val tag: String,
@@ -435,20 +435,22 @@ class ReaderFontManager(
         return runCatching {
             val asset = choice.githubAsset
             val token = asset?.let { githubToken()?.trim().orEmpty() }
-            if (asset != null && token.isNullOrEmpty()) {
-                error("add your GitHub token in Settings first (the same one used for app updates)")
-            }
-            val request = if (asset != null) {
-                Request.Builder()
-                    .url(resolveGithubAssetApiUrl(asset, token!!))
+            val request = when {
+                // A token (optional) reads the release through the API, which also works while the repo is private.
+                asset != null && !token.isNullOrEmpty() -> Request.Builder()
+                    .url(resolveGithubAssetApiUrl(asset, token))
                     .header("Accept", "application/octet-stream")
                     .header("Authorization", "Bearer $token")
                     .header("X-GitHub-Api-Version", "2022-11-28")
-            } else {
-                Request.Builder().url(choice.downloadUrl!!)
+                // Public repo: plain release download, no account needed.
+                asset != null -> Request.Builder().url(publicGithubAssetUrl(asset))
+                else -> Request.Builder().url(choice.downloadUrl!!)
             }.header("User-Agent", "ReedFlow/1.0 (Android; OpenSourceFontLoader)").build()
             val actual = httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
+                    if (asset != null && token.isNullOrEmpty() && response.code == 404) {
+                        error("font release not reachable; add a GitHub read-only token in Settings if the repository is private")
+                    }
                     error("Font download failed with HTTP ${response.code}")
                 }
                 val body = response.body ?: error("Empty font response")
@@ -506,6 +508,9 @@ class ReaderFontManager(
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
+
+    private fun publicGithubAssetUrl(asset: GithubReleaseFontAsset): String =
+        "https://github.com/${BuildConfig.GITHUB_REPO}/releases/download/${asset.tag}/${asset.assetName}"
 
     private fun resolveGithubAssetApiUrl(asset: GithubReleaseFontAsset, token: String): String {
         val request = Request.Builder()
