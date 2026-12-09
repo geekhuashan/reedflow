@@ -488,6 +488,10 @@ class ReedFlowDatabase(context: Context) :
             arrayOf(limit.toString())
         ).use { c ->
             while (c.moveToNext()) {
+                val articleUrl = c.getString(9)
+                val contentHtml = c.getString(11)
+                val storedThumb = c.getString(13)?.takeIf { it.isNotBlank() }
+                val effectiveThumb = storedThumb ?: app.huashan.reedflow.engine.HtmlArticleParser.extractFirstImageUrl(contentHtml, articleUrl)
                 out += ArticleItem(
                     id = c.getLong(0),
                     accountId = c.getLong(1),
@@ -498,11 +502,11 @@ class ReedFlowDatabase(context: Context) :
                     folderTitle = c.getString(6),
                     title = c.getString(7),
                     author = c.getString(8),
-                    articleUrl = c.getString(9),
+                    articleUrl = articleUrl,
                     summary = c.getString(10),
-                    contentHtml = c.getString(11),
+                    contentHtml = contentHtml,
                     fullContentHtml = c.getString(12),
-                    thumbnailUrl = c.getString(13),
+                    thumbnailUrl = effectiveThumb,
                     publishedEpochMs = c.getLong(14),
                     changedAt = c.getString(15),
                     readingMinutes = c.getInt(16),

@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,7 +106,7 @@ import app.huashan.reedflow.ui.components.MonochromeChevronRightGlyph
 import app.huashan.reedflow.ui.components.MonochromeMoreDotsGlyph
 import app.huashan.reedflow.ui.components.MonochromePlusGlyph
 import app.huashan.reedflow.ui.components.SwipeableTimelineRow
-import app.huashan.reedflow.ui.components.TimelineLeftAvatar
+import app.huashan.reedflow.ui.components.TimelineRightThumbnail
 import app.huashan.reedflow.ui.reader.ArticleReaderScreen
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
 import kotlinx.coroutines.CancellationException
@@ -1287,7 +1288,17 @@ private fun DateGroupedTimelineScreen(
         }
     }
 
-    val textAxisStart = 58.dp
+    val textAxisStart = 54.dp
+    val showCompactTopHeader by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 76
+        }
+    }
+    val compactHeaderAlpha by animateFloatAsState(
+        targetValue = if (showCompactTopHeader) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "timeline_compact_header_alpha"
+    )
 
     Scaffold(
         containerColor = palette.timelineBg,
@@ -1303,7 +1314,6 @@ private fun DateGroupedTimelineScreen(
                         .fillMaxWidth()
                         .height(52.dp)
                         .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -1314,6 +1324,37 @@ private fun DateGroupedTimelineScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         MonochromeChevronLeftGlyph(tint = palette.secondaryInk, size = 26.dp)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 2.dp, end = 8.dp)
+                            .graphicsLayer { alpha = compactHeaderAlpha }
+                    ) {
+                        Text(
+                            text = scope.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 17.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = palette.primaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitleLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Normal,
+                                letterSpacing = 0.sp
+                            ),
+                            color = palette.mutedInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Box {
@@ -1535,26 +1576,28 @@ private fun TimelineArticleRowContent(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 18.dp, top = 11.dp, bottom = 11.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.Top
     ) {
+        // Left column: Always circular Feed Favicon aligned with first line of title (iOS Reeder parity)
         Box(
             modifier = Modifier
                 .padding(top = 18.dp)
                 .alpha(if (article.isUnread) 1f else 0.46f)
         ) {
-            TimelineLeftAvatar(
-                feedTitle = article.feedTitle,
-                feedIconUrl = article.feedIconUrl,
-                thumbnailUrl = article.thumbnailUrl,
+            FeedFaviconBadge(
+                title = article.feedTitle,
+                iconUrl = article.feedIconUrl,
                 loader = bitmapLoader,
-                size = 30.dp
+                size = 26.dp,
+                circular = true
             )
         }
 
         Spacer(modifier = Modifier.width(12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
+            // Full-width metadata line (`虎扑 - 足球` on left, `19:28` flush-right above thumbnail)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1593,27 +1636,47 @@ private fun TimelineArticleRowContent(
                 )
             }
 
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(3.dp))
 
-            Text(
-                text = article.title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = if (article.isUnread) FontWeight.Medium else FontWeight.Normal
-                ),
-                color = if (article.isUnread) palette.primaryInk else palette.mutedInk.copy(alpha = 0.72f),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
+            // Main body row: Title + Summary on left, Enlarged Rounded Thumbnail on right
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = article.title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = if (article.isUnread) FontWeight.Medium else FontWeight.Normal
+                        ),
+                        color = if (article.isUnread) palette.primaryInk else palette.mutedInk.copy(alpha = 0.72f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
 
-            if (article.summary.isNotBlank()) {
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = article.summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (article.isUnread) palette.mutedInk else palette.mutedInk.copy(alpha = 0.58f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    if (article.summary.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = article.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (article.isUnread) palette.mutedInk else palette.mutedInk.copy(alpha = 0.58f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                val thumbUrl = article.thumbnailUrl?.takeIf { it.isNotBlank() }
+                if (thumbUrl != null) {
+                    TimelineRightThumbnail(
+                        imageUrl = thumbUrl,
+                        loader = bitmapLoader,
+                        size = 78.dp,
+                        cornerRadius = 9.dp,
+                        leadingGap = 12.dp,
+                        contentAlpha = if (article.isUnread) 1f else 0.55f
+                    )
+                }
             }
         }
     }

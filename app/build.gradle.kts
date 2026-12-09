@@ -24,8 +24,8 @@ android {
         applicationId = "app.huashan.reedflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.1-beta.7"
+        versionCode = 8
+        versionName = "0.1-beta.8"
 
         buildConfigField("String", "GITHUB_REPO", "\"geekhuashan/reedflow\"")
 

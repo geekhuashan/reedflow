@@ -40,7 +40,7 @@ object HtmlArticleParser {
     private val bodyTagRegex = Regex("(?is)<body\\b[^>]*>(.*?)</body>")
     private val imgTagRegex = Regex("(?is)<img\\b([^>]*)>")
     private val iframeTagRegex = Regex("(?is)<iframe\\b([^>]*)>(?:.*?</iframe>)?")
-    private val srcAttrRegex = Regex("""(?i)\b(?:src|data-src|data-original)\s*=\s*["']([^"']+)["']""")
+    private val srcAttrRegex = Regex("""(?i)\b(?:src|data-src|data-original|data-actualsrc|data-lazy-src)\s*=\s*["']([^"']+)["']""")
     private val altAttrRegex = Regex("""(?i)\balt\s*=\s*["']([^"']*)["']""")
     private val anchorRegex = Regex("""(?is)<a\b([^>]*)>(.*?)</a>""")
     private val hrefAttrRegex = Regex("""(?i)\bhref\s*=\s*["']([^"']+)["']""")
@@ -187,8 +187,10 @@ object HtmlArticleParser {
     }
 
     fun extractFirstImageUrl(html: String, baseUrl: String = ""): String? {
-        val m = imgTagRegex.find(html) ?: return null
-        return extractImageFromTag(m.value, baseUrl)?.url
+        if (html.isBlank()) return null
+        return imgTagRegex.findAll(html).firstNotNullOfOrNull { m ->
+            extractImageFromTag(m.value, baseUrl)?.url
+        }
     }
 
     fun plainTextSummary(html: String, maxChars: Int = 140): String {

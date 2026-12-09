@@ -215,6 +215,7 @@ class FeedFilterTest {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.4", "v0.1-beta.5"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.5", "v0.1-beta.6"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.6", "v0.1-beta.7"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.7", "v0.1-beta.8"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -338,5 +339,15 @@ class FeedFilterTest {
         val defaults = app.huashan.reedflow.model.ReaderPreferences()
         assertTrue(defaults.markReadOnOpen)
         assertFalse(defaults.markReadOnScroll)
+    }
+
+    @Test
+    fun `extractFirstImageUrl skips 1x1 tracking pixels and resolves lazy data attributes`() {
+        val html = """
+            <p><img src="https://tracker.example.com/pixel_1x1.gif" width="1" height="1"/></p>
+            <p>虎扑11月29日讯 <img data-original="//i1.hoopchina.com.cn/blogfile/202611/29/match.jpg"/></p>
+        """.trimIndent()
+        val thumb = HtmlArticleParser.extractFirstImageUrl(html, "https://bbs.hupu.com/12345.html")
+        assertEquals("https://i1.hoopchina.com.cn/blogfile/202611/29/match.jpg", thumb)
     }
 }

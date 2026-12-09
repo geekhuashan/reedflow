@@ -96,8 +96,13 @@ data class ReedFlowUiState(
 )
 
 class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
-    private val memoryCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    private val memoryCache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    fun peek(url: String, maxDimPx: Int): Bitmap? {
+        if (url.isBlank()) return null
+        return memoryCache.get("$maxDimPx:$url")
     }
 
     suspend fun load(url: String, maxDimPx: Int): Bitmap? {
@@ -116,13 +121,7 @@ class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
                         if (b64.isNotEmpty()) Base64.getMimeDecoder().decode(b64) else null
                     }
                     else -> {
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", "ReedFlow/1.0")
-                            .build()
-                        httpClient.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) resp.body?.bytes() else null
-                        }
+                        fetchHttpImageBytes(url)
                     }
                 }
                 if (bytes == null || bytes.isEmpty()) return@runCatching null
@@ -130,6 +129,37 @@ class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
                     memoryCache.put(cacheKey, bmp)
                 }
             }.getOrNull()
+        }
+    }
+
+    private fun fetchHttpImageBytes(url: String): ByteArray? {
+        val acceptHeader = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+        val primaryReq = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 ReedFlow/1.0")
+            .header("Accept", acceptHeader)
+            .build()
+        httpClient.newCall(primaryReq).execute().use { resp ->
+            if (resp.isSuccessful) {
+                return resp.body?.bytes()
+            }
+            if (resp.code != 403 && resp.code != 401) {
+                return null
+            }
+        }
+        // Retry with origin Referer for anti-hotlink sports/news CDNs
+        val originReferer = runCatching {
+            val u = URI(url)
+            "${u.scheme}://${u.host}/"
+        }.getOrNull() ?: return null
+        val retryReq = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 ReedFlow/1.0")
+            .header("Accept", acceptHeader)
+            .header("Referer", originReferer)
+            .build()
+        return httpClient.newCall(retryReq).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.bytes() else null
         }
     }
 

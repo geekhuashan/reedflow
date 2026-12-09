@@ -96,10 +96,14 @@ fun FeedFaviconBadge(
 ) {
     val palette = LocalReedFlowPalette.current
     val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceAtLeast(72) }
-    var bitmap by remember(iconUrl) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(iconUrl, px) {
+        mutableStateOf(if (iconUrl.isNotBlank()) loader.peek(iconUrl, px) else null)
+    }
 
-    LaunchedEffect(iconUrl) {
-        bitmap = if (iconUrl.isNotBlank()) loader.load(iconUrl, px) else null
+    LaunchedEffect(iconUrl, px) {
+        if (bitmap == null) {
+            bitmap = if (iconUrl.isNotBlank()) loader.load(iconUrl, px) else null
+        }
     }
 
     val shape = if (circular) CircleShape else RoundedCornerShape((size.value * 0.23f).dp)
@@ -171,40 +175,54 @@ fun RemoteThumbnailBox(
 }
 
 @Composable
-fun TimelineLeftAvatar(
-    feedTitle: String,
-    feedIconUrl: String,
-    thumbnailUrl: String?,
+fun TimelineRightThumbnail(
+    imageUrl: String,
     loader: RemoteBitmapLoader,
-    size: Dp = 32.dp
+    size: Dp = 78.dp,
+    cornerRadius: Dp = 9.dp,
+    leadingGap: Dp = 12.dp,
+    contentAlpha: Float = 1f
 ) {
+    if (imageUrl.isBlank()) return
     val palette = LocalReedFlowPalette.current
-    val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceAtLeast(96) }
-    var thumbBmp by remember(thumbnailUrl) { mutableStateOf<Bitmap?>(null) }
+    val px = with(LocalDensity.current) { (size.roundToPx() * 2).coerceAtLeast(240) }
+    val cachedInitial = remember(imageUrl, px) { loader.peek(imageUrl, px) }
+    var bitmap by remember(imageUrl, px) { mutableStateOf(cachedInitial) }
+    var loadFailed by remember(imageUrl, px) { mutableStateOf(false) }
 
-    LaunchedEffect(thumbnailUrl) {
-        thumbBmp = if (!thumbnailUrl.isNullOrBlank()) loader.load(thumbnailUrl, px) else null
+    LaunchedEffect(imageUrl, px) {
+        if (bitmap == null && !loadFailed) {
+            val loaded = loader.load(imageUrl, px)
+            if (loaded != null) {
+                bitmap = loaded
+            } else {
+                loadFailed = true
+            }
+        }
     }
 
-    val bmp = thumbBmp
-    if (bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(size)
-                .clip(RoundedCornerShape(7.dp))
-                .background(palette.elevatedBg)
-        )
-    } else {
-        FeedFaviconBadge(
-            title = feedTitle,
-            iconUrl = feedIconUrl,
-            loader = loader,
-            size = size,
-            circular = false
-        )
+    if (loadFailed) return
+
+    val shape = RoundedCornerShape(cornerRadius)
+    Spacer(modifier = Modifier.width(leadingGap))
+    Box(
+        modifier = Modifier
+            .padding(top = 2.dp)
+            .size(size)
+            .clip(shape)
+            .background(palette.elevatedBg)
+            .border(0.5.dp, palette.hairline, shape)
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = contentAlpha,
+                modifier = Modifier.matchParentSize()
+            )
+        }
     }
 }
 
