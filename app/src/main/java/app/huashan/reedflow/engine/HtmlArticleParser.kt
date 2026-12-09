@@ -9,15 +9,30 @@ data class InlineLinkRange(
     val url: String
 )
 
+/** Bold span `[start, end)` inside a block's text (from Markdown `**bold**`). */
+data class InlineBoldRange(
+    val start: Int,
+    val end: Int
+)
+
 sealed interface ArticleBlock {
     data class Heading(val text: String, val level: Int) : ArticleBlock
-    data class Paragraph(val text: String, val links: List<InlineLinkRange> = emptyList()) : ArticleBlock
-    data class PullQuote(val text: String, val links: List<InlineLinkRange> = emptyList()) : ArticleBlock
+    data class Paragraph(
+        val text: String,
+        val links: List<InlineLinkRange> = emptyList(),
+        val bold: List<InlineBoldRange> = emptyList()
+    ) : ArticleBlock
+    data class PullQuote(
+        val text: String,
+        val links: List<InlineLinkRange> = emptyList(),
+        val bold: List<InlineBoldRange> = emptyList()
+    ) : ArticleBlock
     data class CodeBlock(val code: String) : ArticleBlock
     data class ListItem(
         val text: String,
         val bullet: String = "•",
-        val links: List<InlineLinkRange> = emptyList()
+        val links: List<InlineLinkRange> = emptyList(),
+        val bold: List<InlineBoldRange> = emptyList()
     ) : ArticleBlock
     data class Image(val url: String, val alt: String) : ArticleBlock
     data class EmbeddedMedia(val providerLabel: String, val url: String) : ArticleBlock
@@ -179,7 +194,17 @@ object HtmlArticleParser {
                 .forEach { (txt, links) -> blocks += ArticleBlock.Paragraph(txt, links) }
         }
 
-        val result = deduplicateAdjacent(blocks)
+        val result = deduplicateAdjacent(
+            blocks.flatMap { block ->
+                if (block is ArticleBlock.Paragraph && block.links.isEmpty() &&
+                    MarkdownBlocks.looksLikeMarkdown(block.text)
+                ) {
+                    MarkdownBlocks.expand(block.text)
+                } else {
+                    listOf(block)
+                }
+            }
+        )
         synchronized(parsedBlocksCache) {
             parsedBlocksCache[cacheKey] = result
         }

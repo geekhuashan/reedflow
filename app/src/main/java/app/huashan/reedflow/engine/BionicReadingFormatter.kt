@@ -24,13 +24,19 @@ object BionicReadingFormatter {
         text: String,
         enabled: Boolean,
         links: List<InlineLinkRange> = emptyList(),
-        linkColor: Color = Color.Unspecified
+        linkColor: Color = Color.Unspecified,
+        bold: List<InlineBoldRange> = emptyList()
     ): AnnotatedString {
         if (text.isEmpty()) return AnnotatedString("")
-        if (!enabled && links.isEmpty()) return AnnotatedString(text)
+        if (!enabled && links.isEmpty() && bold.isEmpty()) return AnnotatedString(text)
 
         return buildAnnotatedString {
             append(text)
+            for (range in bold) {
+                val s = range.start.coerceIn(0, text.length)
+                val e = range.end.coerceIn(s, text.length)
+                if (e > s) addStyle(SpanStyle(fontWeight = FontWeight.Bold), s, e)
+            }
             if (enabled) {
                 for (match in latinWordRegex.findAll(text)) {
                     val word = match.value

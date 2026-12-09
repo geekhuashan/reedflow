@@ -957,7 +957,7 @@ class CloudAndLocalSyncCoordinator(
                 )
             }
             val bodyHtml = doc.htmlContent?.takeIf { it.isNotBlank() }
-                ?: "<!--rw-summary--><p>${doc.summary.ifBlank { doc.title }}</p>"
+                ?: "<!--rw-summary--><p>${escapeHtmlText(doc.summary.ifBlank { doc.title })}</p>"
 
             incoming += ReedFlowDatabase.IncomingEntryRecord(
                 remoteId = doc.id,
@@ -1059,3 +1059,9 @@ class PeriodicFeedSyncWorker(
         }
     }
 }
+
+/** Escapes plain text (e.g. a Readwise summary) so it can sit inside an HTML element. */
+internal fun escapeHtmlText(text: String): String = text
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")

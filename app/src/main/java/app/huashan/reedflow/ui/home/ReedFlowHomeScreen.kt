@@ -104,6 +104,7 @@ import app.huashan.reedflow.ui.accounts.AddAndAccountsScreen
 import app.huashan.reedflow.ui.accounts.ConnectMinifluxScreen
 import app.huashan.reedflow.ui.accounts.PrivacyAndLicensesScreen
 import app.huashan.reedflow.ui.accounts.SettingsAndSyncScreen
+import app.huashan.reedflow.engine.MarkdownBlocks
 import app.huashan.reedflow.ui.components.FeedFaviconBadge
 import app.huashan.reedflow.ui.components.MonochromeBottomFilterStrip
 import app.huashan.reedflow.ui.components.MonochromeCenterSyncPill
@@ -2182,9 +2183,10 @@ private fun TimelineArticleRowContent(
                     )
 
                     if (article.summary.isNotBlank()) {
+                        val preview = remember(article.summary) { MarkdownBlocks.plainPreview(article.summary) }
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = article.summary,
+                            text = preview,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (article.isUnread) palette.mutedInk else palette.mutedInk.copy(alpha = 0.58f),
                             maxLines = 2,

@@ -1598,7 +1598,8 @@ private fun ArticleContentColumn(
                                 text = block.text,
                                 enabled = preferences.bionicReadingEnabled,
                                 links = block.links,
-                                linkColor = linkTint
+                                linkColor = linkTint,
+                                bold = block.bold
                             ),
                             style = bodyTextStyle
                         )
@@ -1624,7 +1625,8 @@ private fun ArticleContentColumn(
                                     text = block.text,
                                     enabled = preferences.bionicReadingEnabled,
                                     links = block.links,
-                                    linkColor = linkTint
+                                    linkColor = linkTint,
+                                    bold = block.bold
                                 ),
                                 style = bodyTextStyle.copy(color = palette.secondaryInk)
                             )
@@ -1646,7 +1648,8 @@ private fun ArticleContentColumn(
                                     text = block.text,
                                     enabled = preferences.bionicReadingEnabled,
                                     links = block.links,
-                                    linkColor = linkTint
+                                    linkColor = linkTint,
+                                    bold = block.bold
                                 ),
                                 style = bodyTextStyle
                             )
