@@ -112,6 +112,7 @@ import app.huashan.reedflow.ui.components.MonochromeChevronLeftGlyph
 import app.huashan.reedflow.ui.components.MonochromeChevronRightGlyph
 import app.huashan.reedflow.ui.components.MonochromeMoreDotsGlyph
 import app.huashan.reedflow.ui.components.MonochromePlusGlyph
+import app.huashan.reedflow.ui.components.MonochromePullToRefresh
 import app.huashan.reedflow.ui.components.MonochromeSettingsToggleGlyph
 import app.huashan.reedflow.ui.components.ReederIsometricBoxEmblem
 import app.huashan.reedflow.ui.components.ReederSettingsBadgeRss
@@ -348,6 +349,7 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
             ) {
                 AccountsHubScreen(
                     state = state,
+                    onRefresh = viewModel::refreshFeeds,
                     onOpenSettings = { viewModel.navigateTo(ReedFlowRoute.SettingsAndSync) },
                     onOpenAddService = { viewModel.navigateTo(ReedFlowRoute.AddAndAccounts(servicesOnlyMode = true)) },
                     onSelectAccount = viewModel::openAccountDirectory,
@@ -901,6 +903,7 @@ private fun LeftEdgeInteractiveBackStrip(
 @Composable
 private fun AccountsHubScreen(
     state: ReedFlowUiState,
+    onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAddService: () -> Unit,
     onSelectAccount: (Long) -> Unit,
@@ -955,107 +958,113 @@ private fun AccountsHubScreen(
             )
         }
     ) { innerPadding ->
-        LazyColumn(
+        MonochromePullToRefresh(
+            isRefreshing = state.isSyncing,
+            onRefresh = onRefresh,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+                .padding(innerPadding)
         ) {
-            item(key = "hub-emblem") {
-                Spacer(modifier = Modifier.height(34.dp))
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    ReederIsometricBoxEmblem(
-                        cutoutColor = palette.directoryBg,
-                        isDark = palette.isDark,
-                        size = 64.dp
-                    )
-                }
-                Spacer(modifier = Modifier.height(54.dp))
-            }
-
-            if (state.accountSummaries.isEmpty()) {
-                item(key = "hub-empty") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenAddService)
-                            .padding(horizontal = 6.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+            ) {
+                item(key = "hub-emblem") {
+                    Spacer(modifier = Modifier.height(34.dp))
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        ReederSettingsBadgeRss(tint = palette.secondaryInk, size = 28.dp)
-                        Spacer(modifier = Modifier.width(18.dp))
-                        Column {
-                            Text(
-                                text = "Add Account...",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = palette.primaryInk
-                            )
-                            Text(
-                                text = "Miniflux, Readwise, Feedbin, Inoreader, or Local RSS",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 15.sp),
-                                color = palette.mutedInk
-                            )
+                        ReederIsometricBoxEmblem(
+                            cutoutColor = palette.directoryBg,
+                            isDark = palette.isDark,
+                            size = 64.dp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(54.dp))
+                }
+    
+                if (state.accountSummaries.isEmpty()) {
+                    item(key = "hub-empty") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onOpenAddService)
+                                .padding(horizontal = 6.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ReederSettingsBadgeRss(tint = palette.secondaryInk, size = 28.dp)
+                            Spacer(modifier = Modifier.width(18.dp))
+                            Column {
+                                Text(
+                                    text = "Add Account...",
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = palette.primaryInk
+                                )
+                                Text(
+                                    text = "Miniflux, Readwise, Feedbin, Inoreader, or Local RSS",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 15.sp),
+                                    color = palette.mutedInk
+                                )
+                            }
                         }
                     }
-                }
-            } else {
-                items(state.accountSummaries, key = { "acct-hub-${it.account.id}" }) { summary ->
-                    val syncLine = remember(summary.account.lastSyncedEpochMs, state.isSyncing) {
-                        formatHubSyncTimestamp(summary.account.lastSyncedEpochMs, state.isSyncing)
-                    }
-                    val countLine = when (state.bottomFilter) {
-                        FeedFilter.STARRED -> "${numFmt.format(summary.starredCount)} Starred Items"
-                        FeedFilter.ALL -> "${numFmt.format(summary.totalCount)} Items"
-                        FeedFilter.UNREAD -> "${numFmt.format(summary.unreadCount)} Unread Items"
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectAccount(summary.account.id) }
-                            .padding(horizontal = 6.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ReederSettingsBadgeRss(
-                            tint = if (palette.isDark) palette.secondaryInk else Color(0xFF6B6A68),
-                            size = 28.dp
-                        )
-                        Spacer(modifier = Modifier.width(18.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = summary.displayTitle,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 17.5.sp,
-                                    lineHeight = 22.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = palette.primaryInk
+                } else {
+                    items(state.accountSummaries, key = { "acct-hub-${it.account.id}" }) { summary ->
+                        val syncLine = remember(summary.account.lastSyncedEpochMs, state.isSyncing) {
+                            formatHubSyncTimestamp(summary.account.lastSyncedEpochMs, state.isSyncing)
+                        }
+                        val countLine = when (state.bottomFilter) {
+                            FeedFilter.STARRED -> "${numFmt.format(summary.starredCount)} Starred Items"
+                            FeedFilter.ALL -> "${numFmt.format(summary.totalCount)} Items"
+                            FeedFilter.UNREAD -> "${numFmt.format(summary.unreadCount)} Unread Items"
+                        }
+    
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectAccount(summary.account.id) }
+                                .padding(horizontal = 6.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ReederSettingsBadgeRss(
+                                tint = if (palette.isDark) palette.secondaryInk else Color(0xFF6B6A68),
+                                size = 28.dp
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = syncLine,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 15.5.sp,
-                                    lineHeight = 20.sp
-                                ),
-                                color = palette.mutedInk
-                            )
-                            Text(
-                                text = countLine,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 15.5.sp,
-                                    lineHeight = 20.sp
-                                ),
-                                color = palette.mutedInk
-                            )
+                            Spacer(modifier = Modifier.width(18.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = summary.displayTitle,
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontSize = 17.5.sp,
+                                        lineHeight = 22.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = palette.primaryInk
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = syncLine,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 15.5.sp,
+                                        lineHeight = 20.sp
+                                    ),
+                                    color = palette.mutedInk
+                                )
+                                Text(
+                                    text = countLine,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 15.5.sp,
+                                        lineHeight = 20.sp
+                                    ),
+                                    color = palette.mutedInk
+                                )
+                            }
                         }
                     }
                 }
@@ -1094,6 +1103,7 @@ private fun SubscriptionsDirectoryScreen(
     onToggleAllFolders: () -> Unit,
     onSelectBottomFilter: (FeedFilter) -> Unit
 ) {
+    var pullSpinning by remember { mutableStateOf(false) }
     val palette = LocalReedFlowPalette.current
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
     val listState = rememberLazyListState()
@@ -1164,7 +1174,7 @@ private fun SubscriptionsDirectoryScreen(
 
                 Box(modifier = Modifier.align(Alignment.Center)) {
                     MonochromeCenterSyncPill(
-                        isSyncing = state.isSyncing,
+                        isSyncing = state.isSyncing && !pullSpinning,
                         onClick = onRefresh
                     )
                 }
@@ -1189,175 +1199,182 @@ private fun SubscriptionsDirectoryScreen(
             )
         }
     ) { innerPadding ->
-        LazyColumn(
-            state = listState,
+        MonochromePullToRefresh(
+            isRefreshing = state.isSyncing,
+            onRefresh = onRefresh,
+            onSpinningChange = { pullSpinning = it },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                .padding(innerPadding)
         ) {
-            item(key = "header") {
-                Column(modifier = Modifier.padding(horizontal = 8.dp)) {
-                    Text(
-                        text = headerTitle,
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 33.sp,
-                            lineHeight = 38.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = palette.primaryInk
-                    )
-                    if (syncSubtitle.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                item(key = "header") {
+                    Column(modifier = Modifier.padding(horizontal = 8.dp)) {
                         Text(
-                            text = syncSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.mutedInk
+                            text = headerTitle,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 33.sp,
+                                lineHeight = 38.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = palette.primaryInk
                         )
+                        if (syncSubtitle.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = syncSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedInk
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 64.dp),
+                            thickness = 0.6.dp,
+                            color = palette.hairline
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
                     }
-                    Spacer(modifier = Modifier.height(14.dp))
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 64.dp),
-                        thickness = 0.6.dp,
-                        color = palette.hairline
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
                 }
-            }
-
-            if (state.isReadwiseAccountActive) {
-                item(key = "rw-smart-triage") {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        listOf(
-                            Triple("Inbox", state.readwiseInboxCount, TimelineScope.ReadwiseLocation("new", "Inbox")),
-                            Triple("Later", state.readwiseLaterCount, TimelineScope.ReadwiseLocation("later", "Later")),
-                            Triple("Archive", state.readwiseArchiveCount, TimelineScope.ReadwiseLocation("archive", "Archive"))
-                        ).forEach { (label, count, targetScope) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onOpenScope(targetScope) }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 19.sp
-                                    ),
-                                    color = palette.primaryInk
-                                )
-                                Text(
-                                    text = count?.let { numFmt.format(it) }.orEmpty(),
-                                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
-                                    color = palette.mutedInk
-                                )
+    
+                if (state.isReadwiseAccountActive) {
+                    item(key = "rw-smart-triage") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            listOf(
+                                Triple("Inbox", state.readwiseInboxCount, TimelineScope.ReadwiseLocation("new", "Inbox")),
+                                Triple("Later", state.readwiseLaterCount, TimelineScope.ReadwiseLocation("later", "Later")),
+                                Triple("Archive", state.readwiseArchiveCount, TimelineScope.ReadwiseLocation("archive", "Archive"))
+                            ).forEach { (label, count, targetScope) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onOpenScope(targetScope) }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 19.sp
+                                        ),
+                                        color = palette.primaryInk
+                                    )
+                                    Text(
+                                        text = count?.let { numFmt.format(it) }.orEmpty(),
+                                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                                        color = palette.mutedInk
+                                    )
+                                }
                             }
                         }
                     }
+                } else {
+                    item(key = "smart-primary") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenScope(smartScope) }
+                                .padding(horizontal = 8.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = smartLabel,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 19.sp
+                                ),
+                                color = palette.primaryInk
+                            )
+                            Text(
+                                text = numFmt.format(smartCount),
+                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                                color = palette.mutedInk
+                            )
+                        }
+                    }
                 }
-            } else {
-                item(key = "smart-primary") {
+    
+                item(key = "folders-label") {
+                    Spacer(modifier = Modifier.height(18.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onOpenScope(smartScope) }
-                            .padding(horizontal = 8.dp, vertical = 11.dp),
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onToggleAllFolders)
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = smartLabel,
+                            text = if (state.isReadwiseAccountActive) "Library & Feed" else "Folders",
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 19.sp
                             ),
                             color = palette.primaryInk
                         )
-                        Text(
-                            text = numFmt.format(smartCount),
-                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
-                            color = palette.mutedInk
-                        )
+                        Box(modifier = Modifier.rotate(allChevronRotation)) {
+                            MonochromeChevronDownGlyph(
+                                tint = if (anyExpanded) palette.secondaryInk else palette.mutedInk,
+                                size = 17.dp
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
                 }
-            }
-
-            item(key = "folders-label") {
-                Spacer(modifier = Modifier.height(18.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onToggleAllFolders)
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (state.isReadwiseAccountActive) "Library & Feed" else "Folders",
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp
-                        ),
-                        color = palette.primaryInk
-                    )
-                    Box(modifier = Modifier.rotate(allChevronRotation)) {
-                        MonochromeChevronDownGlyph(
-                            tint = if (anyExpanded) palette.secondaryInk else palette.mutedInk,
-                            size = 17.dp
+    
+                items(state.folderGroups, key = { "folder-group-${it.title}" }) { group ->
+                    val isExpanded = group.title in state.expandedFolders
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        FlatFolderHeaderRow(
+                            group = group,
+                            isExpanded = isExpanded,
+                            formattedCount = group.displayCount?.let { numFmt.format(it) }.orEmpty(),
+                            onToggleExpand = { onToggleFolder(group.title) },
+                            onOpenFolder = { onOpenScope(TimelineScope.Folder(group.title)) }
                         )
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-            }
-
-            items(state.folderGroups, key = { "folder-group-${it.title}" }) { group ->
-                val isExpanded = group.title in state.expandedFolders
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    FlatFolderHeaderRow(
-                        group = group,
-                        isExpanded = isExpanded,
-                        formattedCount = group.displayCount?.let { numFmt.format(it) }.orEmpty(),
-                        onToggleExpand = { onToggleFolder(group.title) },
-                        onOpenFolder = { onOpenScope(TimelineScope.Folder(group.title)) }
-                    )
-                    AnimatedVisibility(
-                        visible = isExpanded,
-                        enter = expandVertically(
-                            animationSpec = spring(dampingRatio = 1f, stiffness = 460f),
-                            expandFrom = Alignment.Top
-                        ) + fadeIn(tween(180)),
-                        exit = shrinkVertically(
-                            animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
-                            shrinkTowards = Alignment.Top
-                        ) + fadeOut(tween(120))
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            group.rows.forEach { row ->
-                                val feed = row.feed
-                                FlatFeedChildRow(
-                                    feed = feed,
-                                    isSelected = selectedFeedId == feed.id,
-                                    formattedCount = row.displayCount?.let { numFmt.format(it) }.orEmpty(),
-                                    bitmapLoader = bitmapLoader,
-                                    onClick = {
-                                        selectedFeedId = feed.id
-                                        onOpenScope(TimelineScope.Feed(feed.id, feed.title))
-                                    }
-                                )
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically(
+                                animationSpec = spring(dampingRatio = 1f, stiffness = 460f),
+                                expandFrom = Alignment.Top
+                            ) + fadeIn(tween(180)),
+                            exit = shrinkVertically(
+                                animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
+                                shrinkTowards = Alignment.Top
+                            ) + fadeOut(tween(120))
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                group.rows.forEach { row ->
+                                    val feed = row.feed
+                                    FlatFeedChildRow(
+                                        feed = feed,
+                                        isSelected = selectedFeedId == feed.id,
+                                        formattedCount = row.displayCount?.let { numFmt.format(it) }.orEmpty(),
+                                        bitmapLoader = bitmapLoader,
+                                        onClick = {
+                                            selectedFeedId = feed.id
+                                            onOpenScope(TimelineScope.Feed(feed.id, feed.title))
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-
-            item(key = "bottom-spacer") {
-                Spacer(modifier = Modifier.height(24.dp))
+    
+                item(key = "bottom-spacer") {
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
             }
         }
     }
@@ -1842,124 +1859,130 @@ private fun DateGroupedTimelineScreen(
             )
         }
     ) { innerPadding ->
-        LazyColumn(
-            state = listState,
+        MonochromePullToRefresh(
+            isRefreshing = state.isSyncing,
+            onRefresh = onRefresh,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(
-                bottom = if (state.preferences.markReadOnScroll) 360.dp else 24.dp
-            )
+                .padding(innerPadding)
         ) {
-            item(key = "timeline-title", contentType = "timeline-title") {
-                Column(
-                    modifier = Modifier.padding(
-                        start = textAxisStart,
-                        end = 18.dp,
-                        top = 6.dp,
-                        bottom = 14.dp
-                    )
-                ) {
-                    Text(
-                        text = scope.title,
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 25.sp,
-                            lineHeight = 31.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = palette.primaryInk
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = subtitleLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.5.sp),
-                        color = palette.mutedInk
-                    )
-                }
-            }
-
-            if (visibleArticles.isEmpty()) {
-                item(key = "empty") {
-                    TimelineEmptyState(
-                        isLoading = !isDataReady || isHydrating,
-                        hydrationFailed = isDataReady && state.timelineHydrationFailed,
-                        pendingUnread = authoritativeUnreadCount,
-                        filter = if (isArchiveView) FeedFilter.ALL else state.bottomFilter,
-                        isSearching = state.searchQuery.isNotBlank(),
-                        onRetry = onRetryHydration,
-                        onShowAll = { onSelectBottomFilter(FeedFilter.ALL) }
-                    )
-                }
-            } else {
-                groupedByDate.forEachIndexed { groupIdx, (dateHeader, itemsInDate) ->
-                    item(key = "date-$dateHeader", contentType = "date-header") {
-                        Spacer(modifier = Modifier.height(if (groupIdx == 0) 6.dp else 24.dp))
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    bottom = if (state.preferences.markReadOnScroll) 360.dp else 24.dp
+                )
+            ) {
+                item(key = "timeline-title", contentType = "timeline-title") {
+                    Column(
+                        modifier = Modifier.padding(
+                            start = textAxisStart,
+                            end = 18.dp,
+                            top = 6.dp,
+                            bottom = 14.dp
+                        )
+                    ) {
                         Text(
-                            text = dateHeader,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.2.sp
+                            text = scope.title,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 25.sp,
+                                lineHeight = 31.sp,
+                                fontWeight = FontWeight.Bold
                             ),
-                            color = palette.secondaryInk,
-                            modifier = Modifier.padding(
-                                start = textAxisStart,
-                                end = 18.dp,
-                                bottom = 8.dp
-                            )
+                            color = palette.primaryInk
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = subtitleLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.5.sp),
+                            color = palette.mutedInk
                         )
                     }
-
-                    items(
-                        items = itemsInDate,
-                        key = { "art-${it.id}" },
-                        contentType = { "article-row" }
-                    ) { article ->
-                        SwipeableTimelineRow(
-                            rightSwipeAction = state.preferences.swipeRightAction,
-                            leftSwipeAction = state.preferences.swipeLeftAction,
-                            isUnread = article.isUnread,
-                            isStarred = article.isStarred,
-                            rowBackground = palette.timelineBg,
-                            onTriggerAction = { action ->
-                                if (action == state.preferences.swipeRightAction) {
-                                    onSwipeRight(article)
-                                } else {
-                                    onSwipeLeft(article)
-                                }
-                            }
-                        ) {
-                            TimelineArticleRowContent(
-                                article = article,
-                                bitmapLoader = bitmapLoader,
-                                onClick = { onOpenArticle(article) }
+                }
+    
+                if (visibleArticles.isEmpty()) {
+                    item(key = "empty") {
+                        TimelineEmptyState(
+                            isLoading = !isDataReady || isHydrating,
+                            hydrationFailed = isDataReady && state.timelineHydrationFailed,
+                            pendingUnread = authoritativeUnreadCount,
+                            filter = if (isArchiveView) FeedFilter.ALL else state.bottomFilter,
+                            isSearching = state.searchQuery.isNotBlank(),
+                            onRetry = onRetryHydration,
+                            onShowAll = { onSelectBottomFilter(FeedFilter.ALL) }
+                        )
+                    }
+                } else {
+                    groupedByDate.forEachIndexed { groupIdx, (dateHeader, itemsInDate) ->
+                        item(key = "date-$dateHeader", contentType = "date-header") {
+                            Spacer(modifier = Modifier.height(if (groupIdx == 0) 6.dp else 24.dp))
+                            Text(
+                                text = dateHeader,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.2.sp
+                                ),
+                                color = palette.secondaryInk,
+                                modifier = Modifier.padding(
+                                    start = textAxisStart,
+                                    end = 18.dp,
+                                    bottom = 8.dp
+                                )
                             )
                         }
+    
+                        items(
+                            items = itemsInDate,
+                            key = { "art-${it.id}" },
+                            contentType = { "article-row" }
+                        ) { article ->
+                            SwipeableTimelineRow(
+                                rightSwipeAction = state.preferences.swipeRightAction,
+                                leftSwipeAction = state.preferences.swipeLeftAction,
+                                isUnread = article.isUnread,
+                                isStarred = article.isStarred,
+                                rowBackground = palette.timelineBg,
+                                onTriggerAction = { action ->
+                                    if (action == state.preferences.swipeRightAction) {
+                                        onSwipeRight(article)
+                                    } else {
+                                        onSwipeLeft(article)
+                                    }
+                                }
+                            ) {
+                                TimelineArticleRowContent(
+                                    article = article,
+                                    bitmapLoader = bitmapLoader,
+                                    onClick = { onOpenArticle(article) }
+                                )
+                            }
+                        }
                     }
-                }
-                val hydrationFailed = isDataReady && state.timelineHydrationFailed
-                val footer = when {
-                    visibleArticles.size < matchCount -> "Loading more… ${numFmt.format(visibleArticles.size)} / ${numFmt.format(matchCount)}"
-                    isHydrating -> "Downloading the remaining unread from the server…"
-                    hydrationFailed -> "Some unread articles couldn't be downloaded"
-                    else -> null
-                }
-                if (footer != null) {
-                    item(key = "timeline-footer", contentType = "timeline-footer") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = footer,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.mutedInk
-                            )
-                            if (hydrationFailed && !isHydrating && visibleArticles.size >= matchCount) {
-                                TextButton(onClick = onRetryHydration) {
-                                    Text("Retry", color = palette.primaryInk)
+                    val hydrationFailed = isDataReady && state.timelineHydrationFailed
+                    val footer = when {
+                        visibleArticles.size < matchCount -> "Loading more… ${numFmt.format(visibleArticles.size)} / ${numFmt.format(matchCount)}"
+                        isHydrating -> "Downloading the remaining unread from the server…"
+                        hydrationFailed -> "Some unread articles couldn't be downloaded"
+                        else -> null
+                    }
+                    if (footer != null) {
+                        item(key = "timeline-footer", contentType = "timeline-footer") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = footer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.mutedInk
+                                )
+                                if (hydrationFailed && !isHydrating && visibleArticles.size >= matchCount) {
+                                    TextButton(onClick = onRetryHydration) {
+                                        Text("Retry", color = palette.primaryInk)
+                                    }
                                 }
                             }
                         }

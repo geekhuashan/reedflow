@@ -192,6 +192,21 @@ class TimelineQueryTest {
     }
 
     @Test
+    fun `a readwise document read in the inbox stays in the inbox view until the visit ends`() {
+        val rw = 2L
+        val inbox = TimelineScope.Feed(3, "Inbox")
+        // Reading it archives the document: it moves to the Archive row (feed 5) and is read.
+        conn.createStatement().use { it.executeUpdate("UPDATE entries SET feed_id = 5, is_unread = 0 WHERE id = 6") }
+        assertEquals(emptyList<Long>(), ids(q(inbox, account = rw)))
+        // While the user is still in the Inbox it keeps its place, so the reader has a next/previous.
+        assertEquals(listOf(6L), ids(q(inbox, account = rw, session = setOf(6L))))
+        assertEquals(listOf(6L), ids(q(TimelineScope.ReadwiseLocation("new", "Inbox"), account = rw, session = setOf(6L))))
+        // Session ids never pull rows of another account in, and Mark All as Read ignores them.
+        assertEquals(emptyList<Long>(), ids(q(inbox, account = rw, session = setOf(1L))))
+        assertEquals(emptyList<Long>(), ids(q(inbox, account = rw, session = setOf(6L)), onlyUnread = true))
+    }
+
+    @Test
     fun `feed scope paging and account isolation`() {
         assertEquals(listOf(3L, 2L), ids(q(TimelineScope.Feed(1, "虎扑")), limit = 2))
         assertEquals(listOf(5L), ids(q(TimelineScope.Folder("科技"))))

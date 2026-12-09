@@ -45,6 +45,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -279,8 +296,187 @@ fun FullWidthRemoteImage(
     }
 }
 
+/** Shortest time the pull-to-refresh ring keeps spinning, so a fast sync still reads as a refresh. */
+private const val PULL_REFRESH_MIN_SPIN_MS = 600L
+
+/** Arc start and lengths shared by the pull ring and the spinner, so a pull hands over without a jump. */
+private const val SPINNER_HANDOFF_START_DEG = 45f
+private const val SPINNER_LONG_SWEEP_DEG = 250f
+private const val SPINNER_SHORT_SWEEP_DEG = 90f
+
 /**
- * Top-center circular #E9E8E6 sync button (`38.dp` pill with crisp `20.dp` tangent-aligned arrow).
+ * Thin monochrome ring spinner: a faint full track and an ink arc that turns once every 950 ms
+ * while its length breathes between 250° and 90°.
+ */
+@Composable
+fun MonochromeSyncSpinner(
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+    strokeWidth: Dp = 1.6.dp,
+    color: Color = LocalReedFlowPalette.current.primaryInk,
+    trackColor: Color = LocalReedFlowPalette.current.elevatedBg
+) {
+    val transition = rememberInfiniteTransition(label = "sync_spinner")
+    val rotation = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 950, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sync_spinner_rotation"
+    )
+    val sweep = transition.animateFloat(
+        initialValue = SPINNER_LONG_SWEEP_DEG,
+        targetValue = SPINNER_SHORT_SWEEP_DEG,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "sync_spinner_sweep"
+    )
+    Canvas(modifier = modifier.size(size)) {
+        drawSpinnerRing(
+            track = trackColor,
+            ink = color,
+            startDeg = SPINNER_HANDOFF_START_DEG + rotation.value,
+            sweepDeg = sweep.value,
+            strokePx = strokeWidth.toPx()
+        )
+    }
+}
+
+private fun DrawScope.drawSpinnerRing(track: Color, ink: Color, startDeg: Float, sweepDeg: Float, strokePx: Float) {
+    val inset = strokePx / 2f
+    val topLeft = Offset(inset, inset)
+    val arcSize = Size(size.width - strokePx, size.height - strokePx)
+    drawArc(color = track, startAngle = 0f, sweepAngle = 360f, useCenter = false,
+        topLeft = topLeft, size = arcSize, style = Stroke(width = strokePx))
+    drawArc(color = ink, startAngle = startDeg, sweepAngle = sweepDeg, useCenter = false,
+        topLeft = topLeft, size = arcSize, style = Stroke(width = strokePx, cap = StrokeCap.Round))
+}
+
+/**
+ * Pull-to-refresh for the account, subscription and article lists. A small paper disc slides in;
+ * its ring grows and darkens with the pull (a light tick at the threshold), then turns into
+ * [MonochromeSyncSpinner] until the sync ends (at least [PULL_REFRESH_MIN_SPIN_MS]).
+ * Only pulls show the disc; [onSpinningChange] lets a screen keep its own sync button still meanwhile.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MonochromePullToRefresh(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    onSpinningChange: (Boolean) -> Unit = {},
+    content: @Composable BoxScope.() -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    val haptics = LocalHapticFeedback.current
+    val state = rememberPullToRefreshState()
+
+    var pullActive by remember { mutableStateOf(false) }
+    var pulledAtNanos by remember { mutableLongStateOf(0L) }
+    var holdingSpin by remember { mutableStateOf(false) }
+    LaunchedEffect(pulledAtNanos) {
+        if (pulledAtNanos == 0L) return@LaunchedEffect
+        holdingSpin = true
+        delay(PULL_REFRESH_MIN_SPIN_MS)
+        holdingSpin = false
+    }
+    LaunchedEffect(isRefreshing, holdingSpin) {
+        if (!isRefreshing && !holdingSpin) pullActive = false
+    }
+    val spinning = pullActive && (isRefreshing || holdingSpin)
+    val currentOnSpinningChange by rememberUpdatedState(onSpinningChange)
+    LaunchedEffect(spinning) { currentOnSpinningChange(spinning) }
+
+    // Keep the spinner (fading out) while the disc slides away after a refresh.
+    var finishing by remember { mutableStateOf(false) }
+    LaunchedEffect(spinning) { if (!spinning && pulledAtNanos != 0L) finishing = true }
+    LaunchedEffect(state) {
+        snapshotFlow { state.distanceFraction <= 0.01f }
+            .distinctUntilChanged()
+            .collect { hidden -> if (hidden) finishing = false }
+    }
+    val showSpinner = spinning || finishing
+
+    val currentSpinning by rememberUpdatedState(spinning)
+    val bump = remember { Animatable(1f) }
+    LaunchedEffect(state) {
+        snapshotFlow { state.distanceFraction >= 1f }
+            .distinctUntilChanged()
+            .collect { reached ->
+                if (reached && !currentSpinning) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    bump.animateTo(1.08f, tween(durationMillis = 70))
+                    bump.animateTo(1f, tween(durationMillis = 70))
+                }
+            }
+    }
+
+    PullToRefreshBox(
+        isRefreshing = spinning,
+        onRefresh = {
+            pullActive = true
+            pulledAtNanos = System.nanoTime()
+            onRefresh()
+        },
+        modifier = modifier,
+        state = state,
+        indicator = {
+            PullToRefreshDefaults.IndicatorBox(
+                state = state,
+                isRefreshing = spinning,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .size(34.dp),
+                shape = CircleShape,
+                containerColor = palette.directoryBg,
+                elevation = 1.5.dp
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .border(0.5.dp, palette.hairline, CircleShape)
+                        .graphicsLayer {
+                            val visible = if (spinning) {
+                                1f
+                            } else {
+                                ((state.distanceFraction - 0.15f) / 0.35f).coerceIn(0f, 1f)
+                            }
+                            alpha = visible
+                            val scale = (0.85f + 0.15f * visible) * bump.value
+                            scaleX = scale
+                            scaleY = scale
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (showSpinner) {
+                        MonochromeSyncSpinner(size = 18.dp, strokeWidth = 1.6.dp)
+                    } else {
+                        Canvas(modifier = Modifier.size(18.dp)) {
+                            val p = state.distanceFraction.coerceIn(0f, 1f)
+                            val eased = 1f - (1f - p) * (1f - p) * (1f - p)
+                            drawSpinnerRing(
+                                track = palette.elevatedBg,
+                                ink = lerp(palette.mutedInk, palette.primaryInk, p),
+                                startDeg = -90f + (SPINNER_HANDOFF_START_DEG + 90f) * p,
+                                sweepDeg = 20f + SPINNER_LONG_SWEEP_DEG * eased,
+                                strokePx = 1.6.dp.toPx()
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        content = content
+    )
+}
+
+/**
+ * Top-center sync button: a bare `arrow.clockwise` glyph (44 dp touch target, no disc) that
+ * cross-fades into [MonochromeSyncSpinner] while a sync runs (at least [PULL_REFRESH_MIN_SPIN_MS] per tap).
  */
 @Composable
 fun MonochromeCenterSyncPill(
@@ -288,35 +484,39 @@ fun MonochromeCenterSyncPill(
     onClick: () -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
-    val rotation = if (isSyncing) {
-        val transition = rememberInfiniteTransition(label = "sync_spin")
-        val angle by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1050, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "sync_angle"
-        )
-        angle
-    } else {
-        0f
+    // A tap always shows at least PULL_REFRESH_MIN_SPIN_MS of spinning, even when the sync is instant.
+    var tappedAtNanos by remember { mutableLongStateOf(0L) }
+    var holdingSpin by remember { mutableStateOf(false) }
+    LaunchedEffect(tappedAtNanos) {
+        if (tappedAtNanos == 0L) return@LaunchedEffect
+        holdingSpin = true
+        delay(PULL_REFRESH_MIN_SPIN_MS)
+        holdingSpin = false
     }
-
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(44.dp)
             .clip(CircleShape)
-            .background(palette.elevatedBg)
-            .clickable(onClick = onClick),
+            // No grey press ripple: the spinner that appears right away is the feedback.
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClickLabel = "Sync"
+            ) {
+                tappedAtNanos = System.nanoTime()
+                onClick()
+            },
         contentAlignment = Alignment.Center
     ) {
-        Box(modifier = Modifier.rotate(rotation)) {
-            MonochromeRefreshGlyph(
-                tint = palette.secondaryInk,
-                size = 20.dp
-            )
+        Crossfade(targetState = isSyncing || holdingSpin, animationSpec = tween(durationMillis = 140), label = "sync_button") { syncing ->
+            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                if (syncing) {
+                    MonochromeSyncSpinner(size = 18.dp, strokeWidth = 1.6.dp)
+                } else {
+                    MonochromeRefreshGlyph(tint = palette.secondaryInk, size = 22.dp)
+                }
+            }
         }
     }
 }
@@ -829,21 +1029,19 @@ fun MonochromeFilledCheckCircleGlyph(
 }
 
 /**
- * Mathematically tangent-aligned SF-Symbols `arrow.clockwise` refresh glyph.
+ * `arrow.clockwise` refresh glyph: a thin 285° arc ending in a small solid arrowhead that points
+ * along the clockwise tangent, tilted 8° outward.
  */
 @Composable
-fun MonochromeRefreshGlyph(tint: Color, size: Dp = 20.dp) {
+fun MonochromeRefreshGlyph(tint: Color, size: Dp = 22.dp) {
     Canvas(modifier = Modifier.size(size)) {
-        val sw = 1.95.dp.toPx()
+        val d = this.size.minDimension
+        val sw = 1.6.dp.toPx()
+        val r = d * 0.33f
         val cx = this.size.width / 2f
         val cy = this.size.height / 2f
-        val r = this.size.minDimension * 0.34f
-
-        // Clockwise arc starting at +28° (lower-right) sweeping 296° clockwise to -36° (upper-right)
-        val startDeg = 28f
-        val sweepDeg = 296f
-        val endDeg = startDeg + sweepDeg // 324° = -36°
-
+        val startDeg = 35f
+        val sweepDeg = 285f
         drawArc(
             color = tint,
             startAngle = startDeg,
@@ -853,33 +1051,22 @@ fun MonochromeRefreshGlyph(tint: Color, size: Dp = 20.dp) {
             size = Size(r * 2f, r * 2f),
             style = Stroke(width = sw, cap = StrokeCap.Round)
         )
-
-        // Exact endpoint & clockwise tangent vector at endDeg
-        val rad = Math.toRadians(endDeg.toDouble())
-        val tipX = cx + (r * cos(rad)).toFloat()
-        val tipY = cy + (r * sin(rad)).toFloat()
-        // Clockwise tangent direction in screen coords (Y down) is (-sin, +cos)
-        val tanAngle = rad + Math.PI / 2.0
-        val wingLen = this.size.minDimension * 0.22f
-        val wing1Angle = tanAngle + Math.toRadians(142.0)
-        val wing2Angle = tanAngle - Math.toRadians(135.0)
-
+        val endRad = Math.toRadians((startDeg + sweepDeg).toDouble())
+        val baseX = cx + (r * cos(endRad)).toFloat()
+        val baseY = cy + (r * sin(endRad)).toFloat()
+        val dir = endRad + Math.toRadians(90.0 - 8.0)
+        val ux = cos(dir).toFloat()
+        val uy = sin(dir).toFloat()
+        val length = d * 0.21f
+        val halfBase = d * 0.105f
         val head = Path().apply {
-            moveTo(
-                tipX + (wingLen * cos(wing1Angle)).toFloat(),
-                tipY + (wingLen * sin(wing1Angle)).toFloat()
-            )
-            lineTo(tipX, tipY)
-            lineTo(
-                tipX + (wingLen * cos(wing2Angle)).toFloat(),
-                tipY + (wingLen * sin(wing2Angle)).toFloat()
-            )
+            moveTo(baseX + ux * length, baseY + uy * length)
+            lineTo(baseX - uy * halfBase, baseY + ux * halfBase)
+            lineTo(baseX + uy * halfBase, baseY - ux * halfBase)
+            close()
         }
-        drawPath(
-            path = head,
-            color = tint,
-            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
+        drawPath(path = head, color = tint, style = Fill)
+        drawPath(path = head, color = tint, style = Stroke(width = sw * 0.5f, join = StrokeJoin.Round))
     }
 }
 

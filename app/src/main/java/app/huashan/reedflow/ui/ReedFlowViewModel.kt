@@ -1306,7 +1306,9 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             transient.update { it.copy(statusMessage = "Downloading ${choice.displayName}…") }
-            fontManager.ensureDownloaded(choice).fold(
+            fontManager.ensureDownloaded(choice) {
+                vault.readNamedSecret(AppSelfUpdater.GITHUB_TOKEN_VAULT_SLOT)
+            }.fold(
                 onSuccess = {
                     preferencesStore.update { it.copy(readerFontChoice = choice) }
                     transient.update { it.copy(statusMessage = "${choice.displayName} cached for offline reading") }

@@ -45,38 +45,54 @@ object TimelineSqlBuilder {
             args += it.toString()
         }
 
+        val scopeConds = ArrayList<String>()
+        val scopeArgs = ArrayList<String>()
         when (val scope = q.scope) {
             TimelineScope.AllUnread, TimelineScope.AllItems -> Unit
-            TimelineScope.Starred -> conds += "e.is_starred = 1"
+            TimelineScope.Starred -> scopeConds += "e.is_starred = 1"
             TimelineScope.Today -> {
-                conds += "e.published_ms >= ? AND e.published_ms < ?"
-                args += q.todayStartMs.toString()
-                args += q.todayEndMs.toString()
+                scopeConds += "e.published_ms >= ? AND e.published_ms < ?"
+                scopeArgs += q.todayStartMs.toString()
+                scopeArgs += q.todayEndMs.toString()
             }
             is TimelineScope.Folder -> {
-                conds += "f.folder_title = ? COLLATE NOCASE"
-                args += scope.folderName
+                scopeConds += "f.folder_title = ? COLLATE NOCASE"
+                scopeArgs += scope.folderName
             }
             is TimelineScope.Feed -> {
-                conds += "e.feed_id = ?"
-                args += scope.feedId.toString()
+                scopeConds += "e.feed_id = ?"
+                scopeArgs += scope.feedId.toString()
             }
             is TimelineScope.ReadwiseLocation -> {
-                conds += "f.folder_title != 'Feed'"
+                scopeConds += "f.folder_title != 'Feed'"
                 when (scope.locationKey) {
-                    "new" -> conds += "lower(f.title) = 'inbox'"
-                    "later" -> conds += "lower(f.title) IN ('later', 'shortlist')"
-                    "archive" -> conds += "lower(f.title) = 'archive'"
+                    "new" -> scopeConds += "lower(f.title) = 'inbox'"
+                    "later" -> scopeConds += "lower(f.title) IN ('later', 'shortlist')"
+                    "archive" -> scopeConds += "lower(f.title) = 'archive'"
                     else -> Unit
                 }
             }
             is TimelineScope.ReadwiseTag -> if (scope.tagName.isBlank()) {
-                conds += "e.tags_text != ''"
+                scopeConds += "e.tags_text != ''"
             } else {
                 // tags_text is TAB-separated; wrap both sides in TABs for an exact tag match.
-                conds += "instr(char(9) || lower(e.tags_text) || char(9), ?) > 0"
-                args += "\t" + asciiLower(scope.tagName.trim()) + "\t"
+                scopeConds += "instr(char(9) || lower(e.tags_text) || char(9), ?) > 0"
+                scopeArgs += "\t" + asciiLower(scope.tagName.trim()) + "\t"
             }
+        }
+
+        if (scopeConds.isNotEmpty()) {
+            val scopeSql = scopeConds.joinToString(" AND ")
+            val keepIds = q.sessionReadIds
+            conds += if (keepIds.isEmpty() || onlyUnread) {
+                scopeSql
+            } else {
+                // Rows read during this visit stay in the view even after they left its scope, e.g. a
+                // Readwise Inbox document that moved to Archive when it was read; otherwise the reader
+                // loses its previous/next article. Long ids, so inlining is injection-safe.
+                "(($scopeSql) OR e.id IN (${keepIds.joinToString(",")}))"
+            }
+            args += scopeArgs
         }
 
         val archive = isArchiveScope(q.scope)
