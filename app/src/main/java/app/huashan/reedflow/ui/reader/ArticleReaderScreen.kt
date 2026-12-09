@@ -1567,6 +1567,7 @@ private fun ArticleContentColumn(
     } else {
         Color.Unspecified
     }
+    val highlightTint = if (palette.isDark) Color(0x99806418) else Color(0x80FFE58A)
     val headerHorizontalAlign = if (preferences.readerTitleCentered) {
         Alignment.CenterHorizontally
     } else {
@@ -1666,7 +1667,10 @@ private fun ArticleContentColumn(
                                 enabled = preferences.bionicReadingEnabled,
                                 links = block.links,
                                 linkColor = linkTint,
-                                bold = block.bold
+                                bold = block.bold,
+                                styles = block.styles,
+                                codeBackground = palette.elevatedBg,
+                                highlightBackground = highlightTint
                             ),
                             style = bodyTextStyle
                         )
@@ -1693,7 +1697,10 @@ private fun ArticleContentColumn(
                                     enabled = preferences.bionicReadingEnabled,
                                     links = block.links,
                                     linkColor = linkTint,
-                                    bold = block.bold
+                                    bold = block.bold,
+                                    styles = block.styles,
+                                    codeBackground = palette.elevatedBg,
+                                    highlightBackground = highlightTint
                                 ),
                                 style = bodyTextStyle.copy(color = palette.secondaryInk)
                             )
@@ -1704,7 +1711,7 @@ private fun ArticleContentColumn(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 12.dp)
+                                .padding(start = (block.level * 20).dp, bottom = 12.dp)
                         ) {
                             Text(
                                 text = "${block.bullet} ",
@@ -1716,7 +1723,10 @@ private fun ArticleContentColumn(
                                     enabled = preferences.bionicReadingEnabled,
                                     links = block.links,
                                     linkColor = linkTint,
-                                    bold = block.bold
+                                    bold = block.bold,
+                                    styles = block.styles,
+                                    codeBackground = palette.elevatedBg,
+                                    highlightBackground = highlightTint
                                 ),
                                 style = bodyTextStyle
                             )
@@ -1741,6 +1751,10 @@ private fun ArticleContentColumn(
                                 )
                             )
                         }
+                        Spacer(modifier = Modifier.height(20.dp))
+                    }
+                    is ArticleBlock.Table -> {
+                        ReaderTableBlock(table = block, bodyTextStyle = bodyTextStyle)
                         Spacer(modifier = Modifier.height(20.dp))
                     }
                     is ArticleBlock.Image -> {
@@ -1798,3 +1812,52 @@ private fun ArticleContentColumn(
         }
     }
 }
+
+/**
+ * A data table: columns sized from their longest cell (CJK counts double), capped so long cells
+ * wrap; wide tables scroll sideways. Header rows are semibold on a tinted band.
+ */
+@Composable
+private fun ReaderTableBlock(table: ArticleBlock.Table, bodyTextStyle: TextStyle) {
+    val palette = LocalReedFlowPalette.current
+    val cellStyle = bodyTextStyle.copy(
+        fontSize = bodyTextStyle.fontSize * 0.82f,
+        lineHeight = bodyTextStyle.fontSize * 0.82f * 1.45f
+    )
+    val columns = table.rows.maxOf { it.size }
+    val fontSize = cellStyle.fontSize.value
+    val widths = remember(table, fontSize) {
+        (0 until columns).map { column ->
+            val units = table.rows.maxOf { row -> row.getOrNull(column)?.let(::tableTextUnits) ?: 0 }
+            (units * fontSize * 0.56f + 20f).coerceIn(64f, 260f).dp
+        }
+    }
+    val totalWidth = widths.fold(0.dp) { acc, width -> acc + width }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+    ) {
+        table.rows.forEachIndexed { index, row ->
+            val header = index < table.headerRows
+            Row(
+                modifier = Modifier
+                    .width(totalWidth)
+                    .background(if (header) palette.elevatedBg else Color.Transparent)
+            ) {
+                for (column in 0 until columns) {
+                    Text(
+                        text = row.getOrElse(column) { "" },
+                        style = if (header) cellStyle.copy(fontWeight = FontWeight.SemiBold) else cellStyle,
+                        modifier = Modifier
+                            .width(widths[column])
+                            .padding(horizontal = 8.dp, vertical = 7.dp)
+                    )
+                }
+            }
+            HorizontalDivider(modifier = Modifier.width(totalWidth), thickness = 0.5.dp, color = palette.hairline)
+        }
+    }
+}
+
+private fun tableTextUnits(text: String): Int = text.sumOf { if (it.code >= 0x2E80) 2 else 1 }
