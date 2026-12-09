@@ -219,6 +219,7 @@ class FeedFilterTest {
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.8", "v0.1-beta.9"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.9", "v0.1-beta.10"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.10", "v0.1-beta.11"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta.11", "v0.1-beta.12"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1.0"))
         assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.2-beta"))
         assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.1-beta", "v0.1-beta"))
@@ -477,37 +478,77 @@ class FeedFilterTest {
     }
 
     @Test
-    fun `readwise document parser maps queues, filters child highlights, and detects unread state`() {
+    fun `readwise document parser maps library sidebar categories, tags, and unarchived unread state`() {
         val articleJson = JSONObject(
             """
             {
               "id": "01hxyz98765",
               "url": "https://read.readwise.io/read/01hxyz98765",
-              "source_url": "https://dwarkesh.com/p/scaling",
-              "title": "Scaling Laws &amp; Agency",
-              "author": "Dwarkesh Patel",
-              "site_name": "Dwarkesh Podcast",
+              "source_url": "https://sspai.com/post/obsidian",
+              "title": "3 年、4 个库目录、100 万字：也谈我的 Obsidian 笔记工作流",
+              "author": "EL_File4138",
+              "site_name": "sspai.com",
               "category": "article",
-              "location": "later",
-              "summary": "Deep dive into scaling.",
-              "image_url": "https://cdn.dwarkesh.com/cover.jpg",
+              "location": "new",
+              "summary": "这篇文章介绍了作者在使用 Obsidian 笔记工具三年来的体会和工作流程。",
+              "image_url": "https://cdn.sspai.com/cover.jpg",
               "published_date": "2026-11-29",
               "updated_at": "2026-11-30T08:00:00Z",
-              "first_opened_at": null,
+              "first_opened_at": "2026-11-30T07:55:00Z",
               "parent_id": null,
-              "reading_progress": 0.0
+              "reading_progress": 0.65,
+              "tags": {
+                "obsidian": {"name": "Obsidian", "type": "user"},
+                "pkm": {"name": "PKM", "type": "user"}
+              }
             }
             """.trimIndent()
         )
         val parsed = app.huashan.reedflow.sync.ReadwiseSyncClient.parseDocumentJson(articleJson)
         assertNotNull(parsed)
         assertEquals("01hxyz98765", parsed!!.id)
-        assertEquals("https://dwarkesh.com/p/scaling", parsed.url)
-        assertEquals("Scaling Laws & Agency", parsed.title)
-        assertEquals("Later", parsed.folderTitle)
-        assertEquals("Dwarkesh Podcast", parsed.feedTitle)
-        assertEquals("https://cdn.dwarkesh.com/cover.jpg", parsed.imageUrl)
+        assertEquals("https://sspai.com/post/obsidian", parsed.url)
+        assertEquals("Articles", parsed.folderTitle)
+        assertEquals("Inbox", parsed.feedTitle)
+        assertEquals("sspai.com", parsed.siteName)
+        assertEquals(listOf("Obsidian", "PKM"), parsed.tags)
+        // Even though previewed once (`first_opened_at != null`), item is still in `Inbox` (`new`), so it remains active/unread!
         assertTrue(parsed.isUnread)
+
+        // PDF in Later -> `PDFs` folder, `Later` queue
+        val pdfJson = JSONObject(
+            """
+            {
+              "id": "pdf_001",
+              "url": "https://arxiv.org/pdf/2612.00001.pdf",
+              "title": "Attention Scaling Paper",
+              "category": "pdf",
+              "location": "later",
+              "first_opened_at": "2026-12-01T00:00:00Z"
+            }
+            """.trimIndent()
+        )
+        val parsedPdf = app.huashan.reedflow.sync.ReadwiseSyncClient.parseDocumentJson(pdfJson)!!
+        assertEquals("PDFs", parsedPdf.folderTitle)
+        assertEquals("Later", parsedPdf.feedTitle)
+        assertTrue(parsedPdf.isUnread)
+
+        // Tweet in Archive -> `Tweets` folder, `Archive` queue, `isUnread == false`
+        val archivedTweetJson = JSONObject(
+            """
+            {
+              "id": "tw_001",
+              "url": "https://x.com/karpathy/status/1",
+              "title": "Thread on LLMs",
+              "category": "tweet",
+              "location": "archive"
+            }
+            """.trimIndent()
+        )
+        val parsedTweet = app.huashan.reedflow.sync.ReadwiseSyncClient.parseDocumentJson(archivedTweetJson)!!
+        assertEquals("Tweets", parsedTweet.folderTitle)
+        assertEquals("Archive", parsedTweet.feedTitle)
+        assertFalse(parsedTweet.isUnread)
 
         // Highlight child record (`parent_id` non-null) must be skipped
         val highlightChildJson = JSONObject(

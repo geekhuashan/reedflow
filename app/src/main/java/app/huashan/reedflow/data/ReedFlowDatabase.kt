@@ -103,6 +103,8 @@ class ReedFlowDatabase(context: Context) :
                 reading_minutes INTEGER NOT NULL DEFAULT 1,
                 is_unread INTEGER NOT NULL DEFAULT 1,
                 is_starred INTEGER NOT NULL DEFAULT 0,
+                publisher_site TEXT NOT NULL DEFAULT '',
+                tags_text TEXT NOT NULL DEFAULT '',
                 UNIQUE(account_id, remote_id)
             )
             """.trimIndent()
@@ -130,6 +132,14 @@ class ReedFlowDatabase(context: Context) :
         if (oldVersion < 2) {
             runCatching {
                 db.execSQL("ALTER TABLE feeds ADD COLUMN server_unread_count INTEGER NOT NULL DEFAULT -1")
+            }
+        }
+        if (oldVersion < 3) {
+            runCatching {
+                db.execSQL("ALTER TABLE entries ADD COLUMN publisher_site TEXT NOT NULL DEFAULT ''")
+            }
+            runCatching {
+                db.execSQL("ALTER TABLE entries ADD COLUMN tags_text TEXT NOT NULL DEFAULT ''")
             }
         }
     }
@@ -327,6 +337,14 @@ class ReedFlowDatabase(context: Context) :
         if (changed) bumpRevision()
     }
 
+    fun deleteLegacyReadwiseV1Feeds(accountId: Long) {
+        writableDatabase.execSQL(
+            "DELETE FROM feeds WHERE account_id = ? AND remote_id NOT LIKE 'rw2:%'",
+            arrayOf<Any>(accountId)
+        )
+        bumpRevision()
+    }
+
     data class IncomingEntryRecord(
         val remoteId: String,
         val feedId: Long,
@@ -340,7 +358,9 @@ class ReedFlowDatabase(context: Context) :
         val changedAt: String,
         val isUnread: Boolean,
         val isStarred: Boolean,
-        val authoritativeStatusFromServer: Boolean
+        val authoritativeStatusFromServer: Boolean,
+        val publisherSite: String = "",
+        val tags: List<String> = emptyList()
     )
 
     fun upsertEntriesBatch(
@@ -378,6 +398,7 @@ class ReedFlowDatabase(context: Context) :
                     } else null
                 }
 
+                val tagsCsv = item.tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\t")
                 if (existing == null) {
                     val cv = ContentValues().apply {
                         put("account_id", accountId)
@@ -394,10 +415,16 @@ class ReedFlowDatabase(context: Context) :
                         put("reading_minutes", HtmlArticleParser.estimateReadingMinutes(item.contentHtml))
                         put("is_unread", if (item.isUnread) 1 else 0)
                         put("is_starred", if (item.isStarred) 1 else 0)
+                        put("publisher_site", item.publisherSite)
+                        put("tags_text", tagsCsv)
                     }
                     db.insertWithOnConflict("entries", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
                 } else {
-                    val cv = ContentValues()
+                    val cv = ContentValues().apply {
+                        put("feed_id", item.feedId)
+                        if (item.publisherSite.isNotBlank()) put("publisher_site", item.publisherSite)
+                        put("tags_text", tagsCsv)
+                    }
                     val locallyProtected = isProtectedByRecentLocalMutation(accountId, item.remoteId, nowMs)
                     if (item.authoritativeStatusFromServer &&
                         item.remoteId !in pendingRemoteIds &&
@@ -484,7 +511,8 @@ class ReedFlowDatabase(context: Context) :
             """
             SELECT e.id, e.account_id, e.remote_id, e.feed_id, f.title, f.icon_url, f.folder_title,
                    e.title, e.author, e.article_url, e.summary, e.content_html, e.full_content_html,
-                   e.thumbnail_url, e.published_ms, e.changed_at, e.reading_minutes, e.is_unread, e.is_starred
+                   e.thumbnail_url, e.published_ms, e.changed_at, e.reading_minutes, e.is_unread, e.is_starred,
+                   e.publisher_site, e.tags_text, f.remote_id
             FROM entries e
             JOIN feeds f ON f.id = e.feed_id
             ORDER BY $orderClause
@@ -497,13 +525,27 @@ class ReedFlowDatabase(context: Context) :
                 val contentHtml = c.getString(11)
                 val storedThumb = c.getString(13)?.takeIf { it.isNotBlank() }
                 val effectiveThumb = storedThumb ?: app.huashan.reedflow.engine.HtmlArticleParser.extractFirstImageUrl(contentHtml, articleUrl)
+                val pubSite = c.getString(19).orEmpty()
+                val rawTags = c.getString(20).orEmpty()
+                val feedRemoteId = c.getString(21).orEmpty()
+                val baseFeedIcon = c.getString(5).orEmpty()
+                val effectiveFeedIcon = if (feedRemoteId.startsWith("rw2:lib:") && articleUrl.startsWith("http")) {
+                    app.huashan.reedflow.sync.MinifluxSyncClient.deriveOriginFaviconUrl(articleUrl)
+                } else {
+                    baseFeedIcon
+                }
+                val parsedTags = if (rawTags.isBlank()) {
+                    emptyList()
+                } else {
+                    rawTags.split('\t').filter { it.isNotBlank() }
+                }
                 out += ArticleItem(
                     id = c.getLong(0),
                     accountId = c.getLong(1),
                     remoteId = c.getString(2),
                     feedId = c.getLong(3),
                     feedTitle = c.getString(4),
-                    feedIconUrl = c.getString(5),
+                    feedIconUrl = effectiveFeedIcon,
                     folderTitle = c.getString(6),
                     title = c.getString(7),
                     author = c.getString(8),
@@ -516,7 +558,9 @@ class ReedFlowDatabase(context: Context) :
                     changedAt = c.getString(15),
                     readingMinutes = c.getInt(16),
                     isUnread = c.getInt(17) != 0,
-                    isStarred = c.getInt(18) != 0
+                    isStarred = c.getInt(18) != 0,
+                    publisherSite = pubSite,
+                    tags = parsedTags
                 )
             }
         }
@@ -841,7 +885,7 @@ class ReedFlowDatabase(context: Context) :
     }
 
     companion object {
-        private const val SCHEMA_VERSION = 2
+        private const val SCHEMA_VERSION = 3
 
         /**
          * Pure helper for testing Miniflux / server-crawler full-text enrichment refresh behavior.

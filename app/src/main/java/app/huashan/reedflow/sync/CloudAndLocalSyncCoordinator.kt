@@ -864,26 +864,63 @@ class CloudAndLocalSyncCoordinator(
             database.deletePendingActions(done)
         }
 
-        val existingAccountFeeds = database.getFeedsWithUnreadCounts().filter { it.accountId == account.id }
+        // Automatically upgrade v0.1-beta.11 Readwise v1 feed schema (`rw:new:...`) to full Library v2 (`rw2:...`)
+        var existingAccountFeeds = database.getFeedsWithUnreadCounts().filter { it.accountId == account.id }
+        val hasLegacyV1Feeds = existingAccountFeeds.any { !it.remoteId.startsWith("rw2:") }
+        if (hasLegacyV1Feeds) {
+            database.deleteLegacyReadwiseV1Feeds(account.id)
+            existingAccountFeeds = emptyList()
+        }
+
+        val feedIdByKey = existingAccountFeeds.associate { it.remoteId to it.id }.toMutableMap()
+
+        // Ensure canonical Readwise Reader Library sidebar categories (`Articles`, `Books`, `Emails`,
+        // `PDFs`, `Tweets`, `Videos`, `Podcasts`) with their `Inbox`, `Later`, `Archive` sub-queues
+        for (catFolder in ReadwiseSyncClient.CANONICAL_LIBRARY_CATEGORIES) {
+            for (queue in listOf("Inbox", "Later", "Archive")) {
+                val key = ReadwiseSyncClient.libraryQueueFeedRemoteKey(catFolder, queue)
+                if (!feedIdByKey.containsKey(key)) {
+                    feedIdByKey[key] = database.upsertFeed(
+                        accountId = account.id,
+                        remoteId = key,
+                        folderTitle = catFolder,
+                        title = queue,
+                        feedUrl = ReadwiseSyncClient.API_BASE,
+                        siteUrl = ReadwiseSyncClient.API_BASE,
+                        iconUrl = ""
+                    )
+                }
+            }
+        }
+
         val effectiveUpdatedAfter = if (existingAccountFeeds.isEmpty()) 0L else account.lastSyncedEpochMs
         val docs = readwiseClient.fetchDocuments(
             rawToken = accessToken,
             updatedAfterEpochMs = effectiveUpdatedAfter
         )
+        val discoveredTags = LinkedHashSet<String>()
+        if (effectiveUpdatedAfter == 0L || existingAccountFeeds.none { it.remoteId.startsWith("rw2:tag:") }) {
+            discoveredTags.addAll(readwiseClient.fetchUserTags(accessToken))
+        }
 
-        val feedIdByKey = existingAccountFeeds.associate { it.remoteId to it.id }.toMutableMap()
         val incoming = mutableListOf<ReedFlowDatabase.IncomingEntryRecord>()
 
         for (doc in docs) {
+            discoveredTags.addAll(doc.tags)
             val localFeedId = feedIdByKey.getOrPut(doc.feedRemoteKey) {
+                val icon = if (doc.folderTitle == "Feed") {
+                    MinifluxSyncClient.deriveOriginFaviconUrl(doc.url)
+                } else {
+                    ""
+                }
                 database.upsertFeed(
                     accountId = account.id,
                     remoteId = doc.feedRemoteKey,
                     folderTitle = doc.folderTitle,
                     title = doc.feedTitle,
-                    feedUrl = doc.url,
-                    siteUrl = doc.url,
-                    iconUrl = MinifluxSyncClient.deriveOriginFaviconUrl(doc.url)
+                    feedUrl = doc.url.ifBlank { ReadwiseSyncClient.API_BASE },
+                    siteUrl = doc.url.ifBlank { ReadwiseSyncClient.API_BASE },
+                    iconUrl = icon
                 )
             }
             val bodyHtml = doc.htmlContent?.takeIf { it.isNotBlank() }
@@ -902,8 +939,27 @@ class CloudAndLocalSyncCoordinator(
                 changedAt = doc.updatedAt,
                 isUnread = doc.isUnread,
                 isStarred = doc.isStarred,
-                authoritativeStatusFromServer = true
+                authoritativeStatusFromServer = true,
+                publisherSite = doc.siteName,
+                tags = doc.tags
             )
+        }
+
+        for (tagName in discoveredTags) {
+            val cleanTag = tagName.trim()
+            if (cleanTag.isEmpty()) continue
+            val tagKey = "rw2:tag:${cleanTag.lowercase()}"
+            if (!feedIdByKey.containsKey(tagKey)) {
+                feedIdByKey[tagKey] = database.upsertFeed(
+                    accountId = account.id,
+                    remoteId = tagKey,
+                    folderTitle = "Tags",
+                    title = "#$cleanTag",
+                    feedUrl = ReadwiseSyncClient.API_BASE,
+                    siteUrl = ReadwiseSyncClient.API_BASE,
+                    iconUrl = ""
+                )
+            }
         }
 
         if (incoming.isNotEmpty()) {

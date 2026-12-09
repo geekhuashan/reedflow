@@ -80,6 +80,10 @@ data class AccountHubSummary(
 data class ReedFlowUiState(
     val route: ReedFlowRoute = ReedFlowRoute.Subscriptions,
     val activeAccountId: Long? = null,
+    val isReadwiseAccountActive: Boolean = false,
+    val readwiseInboxCount: Int = 0,
+    val readwiseLaterCount: Int = 0,
+    val readwiseArchiveCount: Int = 0,
     val accountSummaries: List<AccountHubSummary> = emptyList(),
     val bottomFilter: FeedFilter = FeedFilter.UNREAD,
     val accounts: List<SyncAccount> = emptyList(),
@@ -333,7 +337,10 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             ?: visibleAccounts.firstOrNull { it.provider != AccountProvider.LOCAL }?.id
             ?: visibleAccounts.firstOrNull()?.id
 
-        val feeds = if (resolvedAccountId != null) {
+        val activeAccount = visibleAccounts.firstOrNull { it.id == resolvedAccountId }
+        val isReadwiseActive = activeAccount?.provider == AccountProvider.READWISE
+
+        val rawFeeds = if (resolvedAccountId != null) {
             allFeeds.filter { it.accountId == resolvedAccountId }
         } else {
             allFeeds
@@ -344,25 +351,106 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             allArticles
         }
 
-        val filteredFeedsForDirectory = when (tr.bottomFilter) {
-            FeedFilter.UNREAD -> feeds.filter { it.unreadCount > 0 }
-            FeedFilter.STARRED -> {
-                val starredFeedIds = articles.filter { it.isStarred }.map { it.feedId }.toSet()
-                feeds.filter { it.id in starredFeedIds }
+        // Enrich Readwise virtual tag rows (`rw2:tag:*`) & Archive sub-rows with live item counts
+        val feeds = if (isReadwiseActive) {
+            rawFeeds.map { f ->
+                when {
+                    f.remoteId.startsWith("rw2:tag:") -> {
+                        val tagLabel = f.title.removePrefix("#")
+                        val count = when (tr.bottomFilter) {
+                            FeedFilter.STARRED -> articles.count { a ->
+                                a.isStarred && a.tags.any { it.equals(tagLabel, ignoreCase = true) }
+                            }
+                            FeedFilter.UNREAD -> articles.count { a ->
+                                a.isUnread && a.tags.any { it.equals(tagLabel, ignoreCase = true) }
+                            }
+                            FeedFilter.ALL -> articles.count { a ->
+                                a.tags.any { it.equals(tagLabel, ignoreCase = true) }
+                            }
+                        }
+                        f.copy(unreadCount = count)
+                    }
+                    f.title.equals("Archive", ignoreCase = true) -> {
+                        val archivedTotal = articles.count { it.feedId == f.id }
+                        f.copy(unreadCount = archivedTotal)
+                    }
+                    tr.bottomFilter == FeedFilter.ALL -> {
+                        val totalInFeed = maxOf(f.unreadCount, articles.count { it.feedId == f.id })
+                        f.copy(unreadCount = totalInFeed)
+                    }
+                    else -> f
+                }
             }
-            FeedFilter.ALL -> feeds
+        } else {
+            rawFeeds
         }
 
-        val groups = filteredFeedsForDirectory
-            .groupBy { it.folderTitle.ifBlank { "Subscriptions" } }
-            .map { (folder, list) ->
-                FolderGroup(
-                    title = folder,
-                    feeds = list,
-                    unreadCount = list.sumOf { it.unreadCount }
-                )
+        val groups = if (isReadwiseActive) {
+            // Keep ALL canonical Readwise sidebar sections visible in exact Readwise Reader sidebar order!
+            val queueOrder = mapOf("Inbox" to 0, "Later" to 1, "Shortlist" to 2, "Archive" to 3)
+            val groupedMap = feeds.groupBy { it.folderTitle.ifBlank { "Articles" } }
+            val orderedTitles = buildList {
+                addAll(ReadwiseSyncClient.CANONICAL_SIDEBAR_ORDER)
+                groupedMap.keys.filter { it !in ReadwiseSyncClient.CANONICAL_SIDEBAR_ORDER }
+                    .sorted()
+                    .forEach(::add)
             }
-            .sortedBy { it.title }
+            orderedTitles.mapNotNull { folder ->
+                val list = groupedMap[folder].orEmpty()
+                if (list.isEmpty() && folder !in ReadwiseSyncClient.CANONICAL_SIDEBAR_ORDER) {
+                    null
+                } else {
+                    val sortedChildren = list.sortedWith(
+                        compareBy<FeedSubscription> { queueOrder[it.title] ?: 50 }
+                            .thenBy { it.title.lowercase() }
+                    )
+                    // Folder header badge counts unarchived active items (excluding Archive rows in UNREAD mode)
+                    val headerCount = if (tr.bottomFilter == FeedFilter.UNREAD && folder != "Tags") {
+                        sortedChildren.filter { !it.title.equals("Archive", ignoreCase = true) }
+                            .sumOf { it.unreadCount }
+                    } else {
+                        sortedChildren.sumOf { it.unreadCount }
+                    }
+                    FolderGroup(
+                        title = folder,
+                        feeds = sortedChildren,
+                        unreadCount = headerCount
+                    )
+                }
+            }
+        } else {
+            val filteredFeedsForDirectory = when (tr.bottomFilter) {
+                FeedFilter.UNREAD -> feeds.filter { it.unreadCount > 0 }
+                FeedFilter.STARRED -> {
+                    val starredFeedIds = articles.filter { it.isStarred }.map { it.feedId }.toSet()
+                    feeds.filter { it.id in starredFeedIds }
+                }
+                FeedFilter.ALL -> feeds
+            }
+            filteredFeedsForDirectory
+                .groupBy { it.folderTitle.ifBlank { "Subscriptions" } }
+                .map { (folder, list) ->
+                    FolderGroup(
+                        title = folder,
+                        feeds = list,
+                        unreadCount = list.sumOf { it.unreadCount }
+                    )
+                }
+                .sortedBy { it.title }
+        }
+
+        val rwInboxCount = if (isReadwiseActive) {
+            articles.count { it.folderTitle != "Feed" && it.feedTitle.equals("Inbox", ignoreCase = true) }
+        } else 0
+        val rwLaterCount = if (isReadwiseActive) {
+            articles.count {
+                it.folderTitle != "Feed" &&
+                    (it.feedTitle.equals("Later", ignoreCase = true) || it.feedTitle.equals("Shortlist", ignoreCase = true))
+            }
+        } else 0
+        val rwArchiveCount = if (isReadwiseActive) {
+            articles.count { it.folderTitle != "Feed" && it.feedTitle.equals("Archive", ignoreCase = true) }
+        } else 0
 
         val todayLocal = LocalDate.now()
         val zone = ZoneId.systemDefault()
@@ -378,6 +466,10 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         ReedFlowUiState(
             route = tr.route,
             activeAccountId = resolvedAccountId,
+            isReadwiseAccountActive = isReadwiseActive,
+            readwiseInboxCount = rwInboxCount,
+            readwiseLaterCount = rwLaterCount,
+            readwiseArchiveCount = rwArchiveCount,
             accountSummaries = summaries,
             bottomFilter = tr.bottomFilter,
             accounts = accounts,
@@ -445,15 +537,40 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openTimeline(scope: TimelineScope) {
-        val matchingFilter = when (scope) {
-            TimelineScope.Starred -> FeedFilter.STARRED
-            TimelineScope.AllUnread -> FeedFilter.UNREAD
-            TimelineScope.AllItems, TimelineScope.Today -> FeedFilter.ALL
-            is TimelineScope.Folder, is TimelineScope.Feed -> transient.value.bottomFilter
+        // Redirect Readwise virtual tag rows (`rw2:tag:*`) & `Tags` folder into tag timeline scopes
+        val effectiveScope = when (scope) {
+            is TimelineScope.Feed -> {
+                val feedObj = uiState.value.feeds.firstOrNull { it.id == scope.feedId }
+                if (feedObj != null && feedObj.remoteId.startsWith("rw2:tag:")) {
+                    TimelineScope.ReadwiseTag(feedObj.title.removePrefix("#"))
+                } else {
+                    scope
+                }
+            }
+            is TimelineScope.Folder -> {
+                if (uiState.value.isReadwiseAccountActive && scope.folderName.equals("Tags", ignoreCase = true)) {
+                    TimelineScope.ReadwiseTag("")
+                } else {
+                    scope
+                }
+            }
+            else -> scope
+        }
+
+        val isArchiveView = (effectiveScope is TimelineScope.ReadwiseLocation && effectiveScope.locationKey == "archive") ||
+            (effectiveScope is TimelineScope.Feed && effectiveScope.feedTitle.equals("Archive", ignoreCase = true))
+
+        val matchingFilter = when {
+            isArchiveView -> FeedFilter.ALL
+            effectiveScope == TimelineScope.Starred -> FeedFilter.STARRED
+            effectiveScope == TimelineScope.AllUnread -> FeedFilter.UNREAD
+            effectiveScope == TimelineScope.AllItems || effectiveScope == TimelineScope.Today -> FeedFilter.ALL
+            effectiveScope is TimelineScope.ReadwiseLocation -> FeedFilter.UNREAD
+            else -> transient.value.bottomFilter
         }
         transient.update {
             it.copy(
-                route = ReedFlowRoute.Timeline(scope),
+                route = ReedFlowRoute.Timeline(effectiveScope),
                 bottomFilter = matchingFilter,
                 sessionReadArticleIds = emptySet(),
                 isSearchActive = false,
@@ -461,7 +578,7 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             )
         }
         // Hydrate unread entries on demand (respecting active sort direction asc/desc)
-        hydrateScopeOnDemand(scope)
+        hydrateScopeOnDemand(effectiveScope)
     }
 
     fun setArticleSortOrder(order: ArticleSortOrder, activeScope: TimelineScope? = null) {

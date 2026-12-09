@@ -86,6 +86,14 @@ sealed interface TimelineScope {
     data class Feed(val feedId: Long, val feedTitle: String) : TimelineScope {
         override val title: String get() = feedTitle
     }
+
+    data class ReadwiseLocation(val locationKey: String, val displayTitle: String) : TimelineScope {
+        override val title: String get() = displayTitle
+    }
+
+    data class ReadwiseTag(val tagName: String) : TimelineScope {
+        override val title: String get() = if (tagName.isBlank()) "Tagged" else "#$tagName"
+    }
 }
 
 data class SyncAccount(
@@ -136,7 +144,9 @@ data class ArticleItem(
     val changedAt: String,
     val readingMinutes: Int,
     val isUnread: Boolean,
-    val isStarred: Boolean
+    val isStarred: Boolean,
+    val publisherSite: String = "",
+    val tags: List<String> = emptyList()
 ) {
     val activeHtml: String
         get() = fullContentHtml?.takeIf { it.isNotBlank() } ?: contentHtml

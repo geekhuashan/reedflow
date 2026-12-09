@@ -31,6 +31,7 @@ data class ReadwiseRemoteDocument(
     val summary: String,
     val htmlContent: String?,
     val imageUrl: String?,
+    val tags: List<String>,
     val publishedEpochMs: Long,
     val updatedAt: String,
     val isUnread: Boolean,
@@ -39,12 +40,10 @@ data class ReadwiseRemoteDocument(
 
 /**
  * Official Readwise API v2 + Readwise Reader API v3 Client:
- * - Token verification: `GET https://readwise.io/api/v2/auth/` -> HTTP 204
- * - Save starred articles from any RSS/Miniflux feed: `POST https://readwise.io/api/v3/save/`
- * - Sync Reader documents (Inbox, Later, Shortlist, Feed): `GET https://readwise.io/api/v3/list/`
- *   with `updatedAfter` incremental sync and automatic HTTP 429 `Retry-After` respect
- * - Fetch clean full-article HTML on demand: `GET https://readwise.io/api/v3/list/?id=<id>&withHtmlContent=true`
- * - Sync read/unread & star triage back: `PATCH https://readwise.io/api/v3/update/<id>/`
+ * - Maps Readwise Reader's exact sidebar hierarchy:
+ *   `Library`: `Articles`, `Books`, `Emails`, `PDFs`, `Tweets`, `Videos`, `Podcasts`, `Tags`
+ *   (each category divided into `Inbox`, `Later`, `Archive`, plus `Shortlist` when used)
+ *   + `Feed` (RSS & Newsletters grouped by publisher `site_name`).
  */
 class ReadwiseSyncClient(
     private val httpClient: OkHttpClient
@@ -67,10 +66,6 @@ class ReadwiseSyncClient(
         }
     }
 
-    /**
-     * Saves an article (from Miniflux, Feedbin, Inoreader, or Local RSS) into Readwise Reader
-     * via `POST https://readwise.io/api/v3/save/`.
-     */
     fun saveArticleToReader(
         rawToken: String,
         article: ArticleItem,
@@ -94,7 +89,7 @@ class ReadwiseSyncClient(
                 put("published_date", Instant.ofEpochMilli(article.publishedEpochMs).toString())
             }
             val richHtml = article.activeHtml.trim()
-            if (richHtml.length >= 160) {
+            if (richHtml.length >= 160 && !richHtml.startsWith("<!--rw-summary-->")) {
                 put("html", richHtml)
                 put("should_clean_html", true)
             }
@@ -116,10 +111,8 @@ class ReadwiseSyncClient(
     }
 
     /**
-     * Fetches Readwise Reader documents:
-     * - Incremental mode (`updatedAfterEpochMs > 0`): fetches all changed documents across all locations
-     *   in 1-3 lightweight pages.
-     * - Initial sync mode: fetches active reading queues (`new`, `later`, `shortlist`, and latest `feed`).
+     * Fetches Readwise Reader documents across all Library queues (`new`, `later`, `shortlist`,
+     * `archive`) and `feed`, or incrementally via `updatedAfter`.
      */
     fun fetchDocuments(
         rawToken: String,
@@ -134,12 +127,19 @@ class ReadwiseSyncClient(
                 token = token,
                 location = null,
                 updatedAfterIso = iso,
-                maxPages = 4,
+                maxPages = 5,
                 into = byId
             )
         } else {
-            // Initial bootstrap: pull Inbox, Later, Shortlist (up to 2 pages each) + latest Feed page
-            for ((loc, pages) in listOf("new" to 2, "later" to 2, "shortlist" to 1, "feed" to 2)) {
+            // Full bootstrap across all Readwise queues (`Inbox`, `Later`, `Shortlist`, `Archive`, `Feed`)
+            val plan = listOf(
+                "new" to 3,
+                "later" to 3,
+                "shortlist" to 1,
+                "archive" to 2,
+                "feed" to 2
+            )
+            for ((loc, pages) in plan) {
                 fetchLocationPages(
                     token = token,
                     location = loc,
@@ -153,8 +153,46 @@ class ReadwiseSyncClient(
     }
 
     /**
-     * Fetches a single Readwise Reader document with `withHtmlContent=true` on demand when opened.
+     * Fetches standalone user tags from `GET https://readwise.io/api/v3/tags/` so all tags appear
+     * under the `Tags` sidebar section.
      */
+    fun fetchUserTags(rawToken: String): List<String> {
+        val token = rawToken.trim()
+        if (token.isBlank()) return emptyList()
+        val tags = LinkedHashSet<String>()
+        var cursor: String? = null
+        var page = 0
+        while (page < 2) {
+            val urlBuilder = "$API_BASE/api/v3/tags/".toHttpUrl().newBuilder()
+            if (!cursor.isNullOrBlank()) {
+                urlBuilder.addQueryParameter("pageCursor", cursor)
+            }
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Authorization", "Token $token")
+                .get()
+                .build()
+            val next = runCatching {
+                executeWithRateLimitRetry(req).use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val obj = JSONObject(resp.body?.string().orEmpty())
+                    val arr = obj.optJSONArray("results") ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val tObj = arr.optJSONObject(i) ?: continue
+                        val name = jsonStringOrNull(tObj, "name") ?: jsonStringOrNull(tObj, "key")
+                        if (!name.isNullOrBlank()) tags += name
+                    }
+                    jsonStringOrNull(obj, "nextPageCursor")
+                }
+            }.getOrNull()
+            page++
+            if (next.isNullOrBlank()) break
+            cursor = next
+        }
+        return tags.toList()
+    }
+
     fun fetchDocumentHtmlContent(
         rawToken: String,
         documentRemoteId: String
@@ -182,10 +220,6 @@ class ReadwiseSyncClient(
         }
     }
 
-    /**
-     * Pushes pending read/unread (`seen`) and star (`location: shortlist / later`) changes back
-     * to Readwise Reader via `PATCH https://readwise.io/api/v3/update/<id>/`.
-     */
     fun pushPendingActions(
         rawToken: String,
         actions: List<PendingSyncRecord>,
@@ -194,7 +228,6 @@ class ReadwiseSyncClient(
         val token = rawToken.trim()
         if (token.isBlank() || actions.isEmpty()) return emptyList()
 
-        // Collapse multiple operations on the same document ID in chronological order
         val completedIds = mutableListOf<Long>()
         val grouped = actions.groupBy { it.entryRemoteId }
 
@@ -311,18 +344,96 @@ class ReadwiseSyncClient(
         const val STANDALONE_READWISE_VAULT_SLOT = "readwise_service_token"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
+        /**
+         * Canonical Readwise Reader left-sidebar folders in exact visual order.
+         */
+        val CANONICAL_LIBRARY_CATEGORIES = listOf(
+            "Articles",
+            "Books",
+            "Emails",
+            "PDFs",
+            "Tweets",
+            "Videos",
+            "Podcasts"
+        )
+
+        val CANONICAL_SIDEBAR_ORDER = CANONICAL_LIBRARY_CATEGORIES + listOf("Tags", "Feed")
+
+        fun sidebarOrderIndex(folderTitle: String): Int {
+            val idx = CANONICAL_SIDEBAR_ORDER.indexOf(folderTitle)
+            return if (idx >= 0) idx else 999
+        }
+
+        fun mapCategoryToLibraryFolder(rawCategory: String): String = when (rawCategory.lowercase()) {
+            "epub", "book", "books" -> "Books"
+            "email", "emails", "newsletter" -> "Emails"
+            "pdf", "pdfs" -> "PDFs"
+            "tweet", "tweets" -> "Tweets"
+            "video", "videos" -> "Videos"
+            "podcast", "podcasts", "audio" -> "Podcasts"
+            else -> "Articles"
+        }
+
+        fun mapLocationToQueueTitle(rawLocation: String): String = when (rawLocation.lowercase()) {
+            "new" -> "Inbox"
+            "later" -> "Later"
+            "shortlist" -> "Shortlist"
+            "archive" -> "Archive"
+            "feed" -> "Feed"
+            else -> "Inbox"
+        }
+
+        fun libraryQueueFeedRemoteKey(categoryFolder: String, queueTitle: String): String =
+            "rw2:lib:${categoryFolder.lowercase()}:${queueTitle.lowercase()}"
+
         fun jsonStringOrNull(obj: JSONObject, key: String): String? {
             if (!obj.has(key) || obj.isNull(key)) return null
             return obj.optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
         }
 
+        fun extractTagNames(obj: JSONObject): List<String> {
+            if (!obj.has("tags") || obj.isNull("tags")) return emptyList()
+            val out = LinkedHashSet<String>()
+            obj.optJSONObject("tags")?.let { tagsObj ->
+                val keys = tagsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val entryObj = tagsObj.optJSONObject(k)
+                    val tagName = if (entryObj != null) {
+                        jsonStringOrNull(entryObj, "name") ?: k
+                    } else {
+                        jsonStringOrNull(tagsObj, k) ?: k
+                    }
+                    if (tagName.isNotBlank() && tagName != "null") out += tagName
+                }
+            }
+            obj.optJSONArray("tags")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val elemObj = arr.optJSONObject(i)
+                    val tagName = if (elemObj != null) {
+                        jsonStringOrNull(elemObj, "name")
+                    } else {
+                        arr.optString(i).takeIf { it.isNotBlank() && it != "null" }
+                    }
+                    if (!tagName.isNullOrBlank()) out += tagName
+                }
+            }
+            return out.toList()
+        }
+
         /**
-         * Parses a Readwise Reader API v3 document JSON object, filtering out child highlight/note
-         * records (`parent_id != null`) and mapping `location` + `site_name` into clean Reeder folders.
+         * Parses a Readwise Reader API v3 document JSON object:
+         * - `Feed` documents (`location == "feed"` or `category == "rss"` when in feed) go into
+         *   the `Feed` folder grouped by `site_name`.
+         * - All `Library` documents go into their exact sidebar category folder (`Articles`,
+         *   `Books`, `Emails`, `PDFs`, `Tweets`, `Videos`, `Podcasts`) with sub-queues
+         *   `Inbox`, `Later`, `Archive` (and `Shortlist`).
+         * - In Readwise `Library`, items in `Inbox` / `Later` / `Shortlist` are active to-read items
+         *   (`isUnread = true`, even if previewed once before), while `Archive` items are `isUnread = false`.
+         *   In Readwise `Feed`, unseen items (`first_opened_at == null`) are `isUnread = true`.
          */
         fun parseDocumentJson(obj: JSONObject): ReadwiseRemoteDocument? {
             val id = jsonStringOrNull(obj, "id") ?: return null
-            // Skip highlight/note child items attached to a parent document
             val parentId = jsonStringOrNull(obj, "parent_id")
             if (!parentId.isNullOrBlank()) return null
 
@@ -345,16 +456,20 @@ class ReadwiseSyncClient(
                 ?: deriveHostLabel(effectiveArticleUrl)
                 ?: "Readwise Reader"
 
-            val folderTitle = when (location) {
-                "new" -> "Inbox"
-                "later" -> "Later"
-                "shortlist" -> "Shortlist"
-                "feed" -> "Feed"
-                "archive" -> "Archive"
-                else -> "Reading List"
+            val isFeedStream = location == "feed"
+            val folderTitle: String
+            val feedTitle: String
+            val feedRemoteKey: String
+
+            if (isFeedStream) {
+                folderTitle = "Feed"
+                feedTitle = rawSite.ifBlank { "RSS Feed" }
+                feedRemoteKey = "rw2:feed:${feedTitle.lowercase()}"
+            } else {
+                folderTitle = mapCategoryToLibraryFolder(category)
+                feedTitle = mapLocationToQueueTitle(location)
+                feedRemoteKey = libraryQueueFeedRemoteKey(folderTitle, feedTitle)
             }
-            val feedTitle = rawSite.ifBlank { folderTitle }
-            val feedRemoteKey = "rw:$location:${feedTitle.lowercase()}"
 
             val title = HtmlArticleParser.decodeEntities(
                 jsonStringOrNull(obj, "title") ?: "Untitled"
@@ -374,6 +489,8 @@ class ReadwiseSyncClient(
                 it.startsWith("http://") || it.startsWith("https://")
             } ?: htmlContent?.let { HtmlArticleParser.extractFirstImageUrl(it, effectiveArticleUrl) }
 
+            val tags = extractTagNames(obj)
+
             val publishedRaw = jsonStringOrNull(obj, "published_date")
                 ?: jsonStringOrNull(obj, "created_at")
                 ?: ""
@@ -383,9 +500,13 @@ class ReadwiseSyncClient(
             val publishedMs = parseFlexibleDateMs(publishedRaw, fallbackIso = updatedAt)
 
             val firstOpened = jsonStringOrNull(obj, "first_opened_at")
-            val readingProgress = obj.optDouble("reading_progress", 0.0)
-            val isArchived = location == "archive"
-            val isUnread = !isArchived && firstOpened.isNullOrBlank() && readingProgress < 0.85
+            val isUnread = if (isFeedStream) {
+                firstOpened.isNullOrBlank()
+            } else {
+                // In Readwise Library, Inbox (`new`), Later (`later`), and Shortlist (`shortlist`)
+                // are active unarchived reading-queue items; `archive` is completed/read.
+                location != "archive"
+            }
             val isStarred = location == "shortlist"
 
             return ReadwiseRemoteDocument(
@@ -403,6 +524,7 @@ class ReadwiseSyncClient(
                 summary = summary,
                 htmlContent = htmlContent,
                 imageUrl = imageUrl,
+                tags = tags,
                 publishedEpochMs = publishedMs,
                 updatedAt = updatedAt,
                 isUnread = isUnread,
@@ -413,7 +535,6 @@ class ReadwiseSyncClient(
         private fun parseFlexibleDateMs(raw: String, fallbackIso: String): Long {
             val trimmed = raw.trim()
             if (trimmed.isNotEmpty()) {
-                // Readwise `published_date` is sometimes epoch milliseconds or YYYY-MM-DD or ISO-8601
                 trimmed.toLongOrNull()?.let { numeric ->
                     return if (numeric < 100_000_000_000L) numeric * 1000L else numeric
                 }

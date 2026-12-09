@@ -427,6 +427,13 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                 ) {
                     when (activeScope) {
                         TimelineScope.AllUnread -> state.totalUnreadCount
+                        is TimelineScope.ReadwiseLocation -> when (activeScope.locationKey) {
+                            "new" -> state.readwiseInboxCount
+                            "later" -> state.readwiseLaterCount
+                            "archive" -> state.readwiseArchiveCount
+                            else -> visibleArticles.size
+                        }
+                        is TimelineScope.ReadwiseTag -> visibleArticles.count { it.isUnread }
                         is TimelineScope.Folder -> state.feeds
                             .filter { it.folderTitle.equals(activeScope.folderName, ignoreCase = true) }
                             .sumOf { it.unreadCount }
@@ -1229,29 +1236,65 @@ private fun SubscriptionsDirectoryScreen(
                 }
             }
 
-            item(key = "smart-primary") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onOpenScope(smartScope) }
-                        .padding(horizontal = 8.dp, vertical = 11.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = smartLabel,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp
-                        ),
-                        color = palette.primaryInk
-                    )
-                    Text(
-                        text = numFmt.format(smartCount),
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
-                        color = palette.mutedInk
-                    )
+            if (state.isReadwiseAccountActive) {
+                item(key = "rw-smart-triage") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        listOf(
+                            Triple("Inbox", state.readwiseInboxCount, TimelineScope.ReadwiseLocation("new", "Inbox")),
+                            Triple("Later", state.readwiseLaterCount, TimelineScope.ReadwiseLocation("later", "Later")),
+                            Triple("Archive", state.readwiseArchiveCount, TimelineScope.ReadwiseLocation("archive", "Archive"))
+                        ).forEach { (label, count, targetScope) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onOpenScope(targetScope) }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 19.sp
+                                    ),
+                                    color = palette.primaryInk
+                                )
+                                Text(
+                                    text = numFmt.format(count),
+                                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                                    color = palette.mutedInk
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                item(key = "smart-primary") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenScope(smartScope) }
+                            .padding(horizontal = 8.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = smartLabel,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp
+                            ),
+                            color = palette.primaryInk
+                        )
+                        Text(
+                            text = numFmt.format(smartCount),
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                            color = palette.mutedInk
+                        )
+                    }
                 }
             }
 
@@ -1267,7 +1310,7 @@ private fun SubscriptionsDirectoryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Folders",
+                        text = if (state.isReadwiseAccountActive) "Library & Feed" else "Folders",
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontWeight = FontWeight.Bold,
                             fontSize = 19.sp
@@ -1894,14 +1937,15 @@ private fun TimelineArticleRowContent(
             .padding(start = 16.dp, end = 16.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.Top
     ) {
-        // Left column: Always circular Feed Favicon aligned with first line of title (iOS Reeder parity)
+        // Left column: Always circular Feed / Publisher Favicon aligned with first line of title
+        val displaySiteTitle = article.publisherSite.ifBlank { article.feedTitle }
         Box(
             modifier = Modifier
                 .padding(top = 18.dp)
                 .alpha(if (article.isUnread) 1f else 0.46f)
         ) {
             FeedFaviconBadge(
-                title = article.feedTitle,
+                title = displaySiteTitle,
                 iconUrl = article.feedIconUrl,
                 loader = bitmapLoader,
                 size = 26.dp,
@@ -1912,14 +1956,22 @@ private fun TimelineArticleRowContent(
         Spacer(modifier = Modifier.width(12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            // Full-width metadata line (`虎扑 - 足球` on left, `19:28` flush-right above thumbnail)
+            // Full-width metadata line (`appinn.com · 青小蛙` or `虎扑 - 足球` on left, `19:28` flush-right)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = buildString {
-                        append(article.feedTitle.uppercase(Locale.getDefault()))
+                        if (article.publisherSite.isNotBlank()) {
+                            append(article.publisherSite)
+                            if (article.author.isNotBlank() && !article.author.equals(article.publisherSite, ignoreCase = true)) {
+                                append(" · ")
+                                append(article.author)
+                            }
+                        } else {
+                            append(article.feedTitle.uppercase(Locale.getDefault()))
+                        }
                         if (article.isStarred) append(" · ★")
                     },
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -2017,12 +2069,29 @@ internal fun filterTimelineArticles(
         TimelineScope.AllItems -> all
         is TimelineScope.Folder -> all.filter { it.folderTitle.equals(scope.folderName, ignoreCase = true) }
         is TimelineScope.Feed -> all.filter { it.feedId == scope.feedId }
+        is TimelineScope.ReadwiseLocation -> all.filter { art ->
+            art.folderTitle != "Feed" && when (scope.locationKey) {
+                "new" -> art.feedTitle.equals("Inbox", ignoreCase = true)
+                "later" -> art.feedTitle.equals("Later", ignoreCase = true) || art.feedTitle.equals("Shortlist", ignoreCase = true)
+                "archive" -> art.feedTitle.equals("Archive", ignoreCase = true)
+                else -> true
+            }
+        }
+        is TimelineScope.ReadwiseTag -> if (scope.tagName.isBlank()) {
+            all.filter { it.tags.isNotEmpty() }
+        } else {
+            all.filter { art -> art.tags.any { it.equals(scope.tagName, ignoreCase = true) } }
+        }
     }
 
-    val filtered = when (filter) {
-        FeedFilter.STARRED -> scoped.filter { it.isStarred }
-        FeedFilter.UNREAD -> scoped.filter { it.isUnread || it.id in sessionReadIds }
-        FeedFilter.ALL -> scoped
+    val isArchiveScope = (scope is TimelineScope.ReadwiseLocation && scope.locationKey == "archive") ||
+        (scope is TimelineScope.Feed && scope.feedTitle.equals("Archive", ignoreCase = true))
+
+    val filtered = when {
+        filter == FeedFilter.STARRED -> scoped.filter { it.isStarred }
+        isArchiveScope -> scoped
+        filter == FeedFilter.UNREAD -> scoped.filter { it.isUnread || it.id in sessionReadIds }
+        else -> scoped
     }
 
     val q = query.trim()
