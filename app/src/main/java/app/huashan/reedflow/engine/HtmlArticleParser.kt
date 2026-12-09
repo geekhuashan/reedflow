@@ -9,7 +9,7 @@ data class InlineLinkRange(
     val url: String
 )
 
-/** Bold span `[start, end)` inside a block's text (from Markdown `**bold**`). */
+/** Bold span `[start, end)` inside a block's text (from HTML `<strong>`/`<b>` or Markdown `**bold**`). */
 data class InlineBoldRange(
     val start: Int,
     val end: Int
@@ -39,6 +39,10 @@ sealed interface ArticleBlock {
     data object Divider : ArticleBlock
 }
 
+/** Private-use characters that stand in for `<strong>`/`<b>` while a block's inline text is parsed. */
+private const val BOLD_OPEN = '\uE000'
+private const val BOLD_CLOSE = '\uE001'
+
 object HtmlArticleParser {
 
     private val parsedBlocksCache = object : java.util.LinkedHashMap<Int, List<ArticleBlock>>(24, 0.75f, true) {
@@ -59,6 +63,8 @@ object HtmlArticleParser {
     private val altAttrRegex = Regex("""(?i)\balt\s*=\s*["']([^"']*)["']""")
     private val anchorRegex = Regex("""(?is)<a\b([^>]*)>(.*?)</a>""")
     private val hrefAttrRegex = Regex("""(?i)\bhref\s*=\s*["']([^"']+)["']""")
+    private val boldOpenTagRegex = Regex("""(?i)<(?:strong|b)(?:\s[^>]*)?>""")
+    private val boldCloseTagRegex = Regex("""(?i)</(?:strong|b)\s*>""")
 
     private val blockTokenRegex = Regex(
         "(?is)<(h[1-6]|blockquote|pre|li|hr|p|div)\\b[^>]*>(.*?)</\\1>|<(hr)\\b[^>]*/?>|<img\\b[^>]*>|<iframe\\b[^>]*>(?:.*?</iframe>)?"
@@ -145,9 +151,9 @@ object HtmlArticleParser {
                     }
                 }
                 "blockquote" -> {
-                    val (text, links) = parseInlineTextAndLinks(innerNoIframe, baseUrl)
+                    val (text, links, bold) = parseInline(innerNoIframe, baseUrl)
                     if (text.isNotBlank()) {
-                        blocks += ArticleBlock.PullQuote(text, links)
+                        blocks += ArticleBlock.PullQuote(text, links, bold)
                         matchedAny = true
                     }
                 }
@@ -162,24 +168,24 @@ object HtmlArticleParser {
                     }
                 }
                 "li" -> {
-                    val (text, links) = parseInlineTextAndLinks(innerNoIframe, baseUrl)
+                    val (text, links, bold) = parseInline(innerNoIframe, baseUrl)
                     if (text.isNotBlank()) {
-                        blocks += ArticleBlock.ListItem(text = text, links = links)
+                        blocks += ArticleBlock.ListItem(text = text, links = links, bold = bold)
                         matchedAny = true
                     }
                 }
                 "p" -> {
-                    val (text, links) = parseInlineTextAndLinks(innerNoIframe, baseUrl)
+                    val (text, links, bold) = parseInline(innerNoIframe, baseUrl)
                     if (text.isNotBlank()) {
-                        blocks += ArticleBlock.Paragraph(text, links)
+                        blocks += ArticleBlock.Paragraph(text, links, bold)
                         matchedAny = true
                     }
                 }
                 "div" -> {
                     if (!innerNoIframe.contains(Regex("(?i)<(p|div|blockquote|pre|ul|ol|h[1-6])\\b"))) {
-                        val (text, links) = parseInlineTextAndLinks(innerNoIframe, baseUrl)
+                        val (text, links, bold) = parseInline(innerNoIframe, baseUrl)
                         if (text.isNotBlank()) {
-                            blocks += ArticleBlock.Paragraph(text, links)
+                            blocks += ArticleBlock.Paragraph(text, links, bold)
                             matchedAny = true
                         }
                     }
@@ -189,14 +195,14 @@ object HtmlArticleParser {
 
         if (!matchedAny) {
             sanitized.split(Regex("(?is)<br\\s*/?>\\s*<br\\s*/?>|\\n\\s*\\n"))
-                .map { parseInlineTextAndLinks(it, baseUrl) }
-                .filter { it.first.isNotBlank() }
-                .forEach { (txt, links) -> blocks += ArticleBlock.Paragraph(txt, links) }
+                .map { parseInline(it, baseUrl) }
+                .filter { it.text.isNotBlank() }
+                .forEach { (txt, links, bold) -> blocks += ArticleBlock.Paragraph(txt, links, bold) }
         }
 
         val result = deduplicateAdjacent(
             blocks.flatMap { block ->
-                if (block is ArticleBlock.Paragraph && block.links.isEmpty() &&
+                if (block is ArticleBlock.Paragraph && block.links.isEmpty() && block.bold.isEmpty() &&
                     MarkdownBlocks.looksLikeMarkdown(block.text)
                 ) {
                     MarkdownBlocks.expand(block.text)
@@ -295,6 +301,67 @@ object HtmlArticleParser {
         return runCatching {
             URI(baseUrl).resolve(target).toString()
         }.getOrDefault(target)
+    }
+
+    private data class ParsedInline(
+        val text: String,
+        val links: List<InlineLinkRange>,
+        val bold: List<InlineBoldRange>
+    )
+
+    /**
+     * Inline text of a block with its links and `<strong>`/`<b>` bold ranges. Bold tags become
+     * private-use marker characters before the usual text/link pass, then the markers are removed
+     * and turned into ranges (link ranges are remapped to the marker-free text).
+     */
+    private fun parseInline(fragment: String, baseUrl: String): ParsedInline {
+        val unmarked = fragment.replace(BOLD_OPEN.toString(), "").replace(BOLD_CLOSE.toString(), "")
+        val marked = boldCloseTagRegex.replace(
+            boldOpenTagRegex.replace(unmarked, BOLD_OPEN.toString()),
+            BOLD_CLOSE.toString()
+        )
+        val (text, links) = parseInlineTextAndLinks(marked, baseUrl)
+        if (text.none { it == BOLD_OPEN || it == BOLD_CLOSE }) return ParsedInline(text, links, emptyList())
+
+        val out = StringBuilder(text.length)
+        val newIndex = IntArray(text.length + 1)
+        val bold = mutableListOf<InlineBoldRange>()
+        var depth = 0
+        var openAt = 0
+        for (i in text.indices) {
+            newIndex[i] = out.length
+            val c = text[i]
+            when {
+                c == BOLD_OPEN -> if (depth++ == 0) openAt = out.length
+                c == BOLD_CLOSE -> if (depth > 0 && --depth == 0 && out.length > openAt) {
+                    bold += InlineBoldRange(openAt, out.length)
+                }
+                // Removing a tag can leave two spaces (or a space at a line start) behind.
+                c == ' ' && (out.isEmpty() || out.last() == ' ' || out.last() == '\n') -> Unit
+                else -> out.append(c)
+            }
+        }
+        newIndex[text.length] = out.length
+        if (depth > 0 && out.length > openAt) bold += InlineBoldRange(openAt, out.length)
+
+        val raw = out.toString()
+        val lead = raw.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) raw.length else it }
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ParsedInline("", emptyList(), emptyList())
+        fun shift(index: Int) = (index - lead).coerceIn(0, trimmed.length)
+        return ParsedInline(
+            text = trimmed,
+            links = links.mapNotNull { r ->
+                val start = shift(newIndex[r.start.coerceIn(0, text.length)])
+                val end = shift(newIndex[r.end.coerceIn(0, text.length)])
+                if (end > start) InlineLinkRange(start, end, r.url) else null
+            },
+            bold = bold.mapNotNull { r ->
+                val start = shift(r.start)
+                val end = shift(r.end)
+                if (end > start) InlineBoldRange(start, end) else null
+            }
+        )
     }
 
     private fun parseInlineTextAndLinks(
