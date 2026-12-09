@@ -53,7 +53,7 @@ class AppSelfUpdater(
     ): Result<GithubReleaseUpdate> = withContext(Dispatchers.IO) {
         runCatching {
             val reqBuilder = Request.Builder()
-                .url("https://api.github.com/repos/$repoFullName/releases?per_page=5")
+                .url("https://api.github.com/repos/$repoFullName/releases?per_page=30")
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("User-Agent", "ReedFlow/${BuildConfig.VERSION_NAME} (Android; SelfUpdater)")
@@ -75,16 +75,8 @@ class AppSelfUpdater(
                 }
                 val bodyText = resp.body?.string().orEmpty().trim()
                 val latestObj = if (bodyText.startsWith("[")) {
-                    val arr = JSONArray(bodyText)
-                    var chosen: JSONObject? = null
-                    for (i in 0 until arr.length()) {
-                        val candidate = arr.optJSONObject(i) ?: continue
-                        if (!candidate.optBoolean("draft", false)) {
-                            chosen = candidate
-                            break
-                        }
-                    }
-                    chosen ?: error("仓库尚无已发布的 GitHub Release")
+                    selectNewestRelease(JSONArray(bodyText))
+                        ?: error("仓库尚无已发布的 GitHub Release")
                 } else {
                     JSONObject(bodyText)
                 }
@@ -232,6 +224,33 @@ class AppSelfUpdater(
 
     companion object {
         const val GITHUB_TOKEN_VAULT_SLOT = "github_release_read_token"
+
+        /**
+         * The published release with the highest version that carries an APK. GitHub does not list
+         * releases newest-first (the "latest" one comes first, the rest by tag name, so "beta.9"
+         * sorts above "beta.14"); taking the first entry missed newer releases.
+         */
+        fun selectNewestRelease(releases: JSONArray): JSONObject? {
+            var best: JSONObject? = null
+            var bestVersion = ""
+            for (i in 0 until releases.length()) {
+                val candidate = releases.optJSONObject(i) ?: continue
+                if (candidate.optBoolean("draft", false)) continue
+                val tag = candidate.optString("tag_name").trim()
+                if (tag.isBlank()) continue
+                val assets = candidate.optJSONArray("assets") ?: continue
+                val hasApk = (0 until assets.length()).any { idx ->
+                    assets.optJSONObject(idx)?.optString("name")?.lowercase()?.endsWith(".apk") == true
+                }
+                if (!hasApk) continue
+                val version = normalizeVersion(tag)
+                if (best == null || compareVersions(version, bestVersion) > 0) {
+                    best = candidate
+                    bestVersion = version
+                }
+            }
+            return best
+        }
 
         fun parseReleaseJson(json: JSONObject, currentVersionName: String): GithubReleaseUpdate {
             val tagName = json.optString("tag_name").trim()

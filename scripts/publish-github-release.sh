@@ -31,10 +31,9 @@ NOTES="ReedFlow ${TAG} (arm64-v8a Android OTA Release)
 - Native Miniflux REST API v1 + Local RSS/OPML + Feedbin + Inoreader
 - SHA-256: $(awk '{print $1}' "${SHA_FILE}")"
 
-PRERELEASE_FLAG=()
-if [[ "${VERSION_NAME}" == *-* ]]; then
-  PRERELEASE_FLAG=(--prerelease)
-fi
+# Every new build is published as the repository's "latest" release (not a pre-release): GitHub
+# lists the latest release first, and older in-app updaters (before v0.1-beta.15) only read the
+# first entry of the release list.
 
 if gh release view "${TAG}" --repo geekhuashan/reedflow >/dev/null 2>&1; then
   gh release upload "${TAG}" "${APK_FILE}" "${SHA_FILE}" --clobber --repo geekhuashan/reedflow
@@ -44,7 +43,13 @@ else
     --target "${HEAD_SHA}" \
     --title "ReedFlow ${TAG}" \
     --notes "${NOTES}" \
-    "${PRERELEASE_FLAG[@]}"
+    --latest
 fi
 
+gh release edit "${TAG}" --repo geekhuashan/reedflow --prerelease=false --latest >/dev/null
+LATEST_TAG="$(gh api repos/geekhuashan/reedflow/releases/latest --jq '.tag_name')"
+if [[ "${LATEST_TAG}" != "${TAG}" ]]; then
+  echo "Latest release is ${LATEST_TAG}, expected ${TAG}: in-app updates would not see this build." >&2
+  exit 1
+fi
 gh release view "${TAG}" --repo geekhuashan/reedflow --json url,tagName,assets --jq '.'
