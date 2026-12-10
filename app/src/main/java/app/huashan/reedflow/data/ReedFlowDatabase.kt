@@ -2,6 +2,7 @@ package app.huashan.reedflow.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import app.huashan.reedflow.engine.HtmlArticleParser
@@ -764,11 +765,49 @@ class ReedFlowDatabase(context: Context) :
      * Single-row primary-key lookup loading full `content_html` and `full_content_html` on demand
      * (~0.2ms) strictly for the active Reader screen or Readwise full-text export.
      */
-    fun getArticleWithBody(articleId: Long): ArticleItem? {
+    fun getArticleWithBody(articleId: Long): ArticleItem? = try {
+        readArticleRow(articleId, inlineBodies = true)
+    } catch (e: SQLiteBlobTooBigException) {
+        // A row carrying megabytes of HTML does not fit in one CursorWindow (about 2 MB) and used to
+        // close the app. Read the row without its bodies, then read each body in pieces.
+        readArticleRow(articleId, inlineBodies = false)?.let { base ->
+            val content = readTextInChunks(articleId, "content_html").orEmpty()
+            base.copy(
+                summary = readTextInChunks(articleId, "summary").orEmpty(),
+                contentHtml = content,
+                fullContentHtml = readTextInChunks(articleId, "full_content_html"),
+                thumbnailUrl = base.thumbnailUrl ?: HtmlArticleParser.extractFirstImageUrl(content, base.articleUrl)
+            )
+        }
+    }
+
+    /** Reads one text column of an entry [BODY_CHUNK_CHARS] characters at a time; null when NULL. */
+    private fun readTextInChunks(articleId: Long, column: String): String? {
+        require(column in BODY_COLUMNS) { "Not a body column: $column" }
+        val id = arrayOf(articleId.toString())
+        val length = readableDatabase.rawQuery("SELECT length($column) FROM entries WHERE id = ?", id).use { c ->
+            if (!c.moveToFirst() || c.isNull(0)) return null
+            c.getLong(0)
+        }
+        val wanted = minOf(length, MAX_BODY_CHARS)
+        val text = StringBuilder(wanted.toInt())
+        var start = 1L
+        while (start <= wanted) {
+            val count = minOf(BODY_CHUNK_CHARS, wanted - start + 1)
+            readableDatabase.rawQuery("SELECT substr($column, $start, $count) FROM entries WHERE id = ?", id).use { c ->
+                if (c.moveToFirst()) text.append(c.getString(0).orEmpty())
+            }
+            start += count
+        }
+        return text.toString()
+    }
+
+    private fun readArticleRow(articleId: Long, inlineBodies: Boolean): ArticleItem? {
+        val bodies = if (inlineBodies) "e.summary, e.content_html, e.full_content_html" else "'', '', NULL"
         return readableDatabase.rawQuery(
             """
             SELECT e.id, e.account_id, e.remote_id, e.feed_id, f.title, f.icon_url, f.folder_title,
-                   e.title, e.author, e.article_url, e.summary, e.content_html, e.full_content_html,
+                   e.title, e.author, e.article_url, $bodies,
                    e.thumbnail_url, e.published_ms, e.changed_at, e.reading_minutes, e.is_unread, e.is_starred,
                    e.publisher_site, e.tags_text, f.remote_id
             FROM entries e
@@ -1190,6 +1229,12 @@ class ReedFlowDatabase(context: Context) :
 
     companion object {
         private const val SCHEMA_VERSION = 4
+
+        /** At most 1.6 MB even for 4-byte characters, so each piece fits in a 2 MB CursorWindow. */
+        private const val BODY_CHUNK_CHARS = 400_000L
+        /** Longer bodies are cut here rather than risk running out of memory while rendering. */
+        private const val MAX_BODY_CHARS = 6_000_000L
+        private val BODY_COLUMNS = setOf("summary", "content_html", "full_content_html")
 
         /**
          * Timeline row projection. Never selects the multi-megabyte `content_html` /

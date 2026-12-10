@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -860,7 +861,9 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
             }.distinct()
             buildMap {
                 for (id in targetIds) {
-                    database.getArticleWithBody(id)?.let { put(id, it) }
+                    // One unreadable article (current or neighbour) must not take the app down;
+                    // the reader falls back to the timeline row for it.
+                    runCatching { database.getArticleWithBody(id) }.getOrNull()?.let { put(id, it) }
                 }
             }
         } else {
@@ -915,6 +918,13 @@ class ReedFlowViewModel(application: Application) : AndroidViewModel(application
         )
     }
         .flowOn(Dispatchers.Default)
+        // A transient database error (a lock held by a background sync, say) retries instead of
+        // ending the state flow, which would otherwise close the app.
+        .retryWhen { cause, attempt ->
+            (cause is android.database.SQLException && attempt < 3).also { retry ->
+                if (retry) delay(200L * (attempt + 1))
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReedFlowUiState())
 
     init {
