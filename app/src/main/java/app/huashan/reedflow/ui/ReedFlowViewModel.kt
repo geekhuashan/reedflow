@@ -61,6 +61,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
@@ -198,10 +199,28 @@ class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
         failedUrls.clear()
     }
 
+    /**
+     * Never throws except for cancellation: a bad image (malformed URL, odd bytes, out of memory)
+     * only fails that image. These calls run in composition effects, where an exception would
+     * close the whole app.
+     */
     suspend fun loadImage(
         url: String,
         maxDimPx: Int,
         allowRgb565: Boolean = false
+    ): CachedLoadedImage? = try {
+        loadImageUnchecked(url, maxDimPx, allowRgb565)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        failedUrls[url] = System.currentTimeMillis()
+        null
+    }
+
+    private suspend fun loadImageUnchecked(
+        url: String,
+        maxDimPx: Int,
+        allowRgb565: Boolean
     ): CachedLoadedImage? {
         if (url.isBlank() || isKnownFailed(url)) return null
         val cacheKey = "$maxDimPx:$url"
@@ -257,6 +276,8 @@ class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
     }
 
     private suspend fun fetchHttpImageBytesCancellable(url: String, maxBytes: Int): ByteArray? {
+        // Relative paths, hosts with spaces and other malformed addresses: not loadable, not a crash.
+        if (url.toHttpUrlOrNull() == null) return null
         val preferredReferer = resolvePreferredReferer(url)
         val primary = executeImageRequestCancellably(url, preferredReferer, maxBytes)
         if (primary.bytes != null && primary.bytes.isNotEmpty()) {
@@ -292,15 +313,23 @@ class RemoteBitmapLoader(private val httpClient: OkHttpClient) {
         url: String,
         referer: String?,
         maxBytes: Int
+    ): RawHttpOutcome {
+        val request = runCatching {
+            Request.Builder()
+                .url(url)
+                .header("User-Agent", IMAGE_USER_AGENT)
+                .header("Accept", IMAGE_ACCEPT_HEADER)
+                .apply { if (!referer.isNullOrBlank()) header("Referer", referer) }
+                .build()
+        }.getOrNull() ?: return RawHttpOutcome(-1, null)
+        return executeImageRequest(request, maxBytes)
+    }
+
+    private suspend fun executeImageRequest(
+        request: Request,
+        maxBytes: Int
     ): RawHttpOutcome = suspendCancellableCoroutine { cont ->
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", IMAGE_USER_AGENT)
-            .header("Accept", IMAGE_ACCEPT_HEADER)
-        if (!referer.isNullOrBlank()) {
-            reqBuilder.header("Referer", referer)
-        }
-        val call = runCatching { httpClient.newCall(reqBuilder.build()) }.getOrElse {
+        val call = runCatching { httpClient.newCall(request) }.getOrElse {
             if (cont.isActive) cont.resume(RawHttpOutcome(-1, null))
             return@suspendCancellableCoroutine
         }

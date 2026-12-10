@@ -1,5 +1,11 @@
 package app.huashan.reedflow.ui.accounts
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import app.huashan.reedflow.diagnostics.CrashRecorder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -165,6 +171,7 @@ fun SettingsAndSyncScreen(
 ) {
     var subPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var showTokenDialog by remember { mutableStateOf(false) }
+    var showCrashDialog by remember { mutableStateOf(false) }
     var showReadwiseTokenDialog by remember { mutableStateOf(false) }
     var readLaterDialogService by remember { mutableStateOf<ReadLaterService?>(null) }
     var accountToManage by remember { mutableStateOf<SyncAccount?>(null) }
@@ -177,6 +184,10 @@ fun SettingsAndSyncScreen(
 
     val palette = LocalReedFlowPalette.current
     val context = LocalContext.current
+    var crashReportVersion by remember { mutableIntStateOf(0) }
+    val crashReport by produceState<CrashRecorder.Report?>(initialValue = null, crashReportVersion) {
+        value = withContext(Dispatchers.IO) { runCatching { CrashRecorder.report(context) }.getOrNull() }
+    }
     val sheetSurface = palette.sheetBg
     val badgeTint = if (palette.isDark) palette.secondaryInk else Color(0xFF787775)
 
@@ -457,6 +468,25 @@ fun SettingsAndSyncScreen(
                                     }
                                 }
                             }
+
+                            Spacer(modifier = Modifier.height(22.dp))
+                            Text("DIAGNOSTICS", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            val report = crashReport
+                            SettingValueRow(
+                                title = "Crash reports",
+                                valueLabel = when {
+                                    report == null -> "…"
+                                    report.count == 0 -> "None"
+                                    else -> "${report.count} · last ${report.lastAtMs?.let { java.text.SimpleDateFormat("MMM d HH:mm", Locale.US).format(java.util.Date(it)) } ?: "—"} ›"
+                                },
+                                onClick = { if ((crashReport?.count ?: 0) > 0) showCrashDialog = true }
+                            )
+                            Text(
+                                text = "If ReedFlow closes unexpectedly, the reason is kept here, on this device only. Copy it and send it along when you report the problem.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedInk
+                            )
 
                             Spacer(modifier = Modifier.height(22.dp))
                             HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -1007,6 +1037,60 @@ fun SettingsAndSyncScreen(
                     showReadwiseTokenDialog = false
                 }) {
                     Text("Verify & Save", color = palette.primaryInk)
+                }
+            }
+        )
+    }
+
+    if (showCrashDialog) {
+        val reportText = crashReport?.text.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showCrashDialog = false },
+            containerColor = palette.readerBg,
+            title = { Text("Crash reports", color = palette.primaryInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Kept only on this device. Copy it and send it to the developer to help fix the crash.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedInk
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.inputBg)
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = reportText,
+                            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 14.sp),
+                            color = palette.secondaryInk
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    CrashRecorder.clear(context)
+                    crashReportVersion++
+                    showCrashDialog = false
+                }) {
+                    Text("Clear", color = palette.mutedInk)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("ReedFlow crash report", reportText))
+                    if (android.os.Build.VERSION.SDK_INT < 33) {
+                        android.widget.Toast.makeText(context, "Crash report copied", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    showCrashDialog = false
+                }) {
+                    Text("Copy", color = palette.primaryInk)
                 }
             }
         )
@@ -1887,7 +1971,8 @@ fun PrivacyAndLicensesScreen(onBack: () -> Unit) {
                     "ReedFlow is a local-first RSS reader. It collects zero analytics, zero advertising identifiers, and runs no developer tracking servers.\n\n" +
                     "• Local Subscriptions & Cache: Stored exclusively on your device in SQLite.\n" +
                     "• Optional Self-Hosted / Cloud Sync: When you connect a Miniflux, Feedbin, or Inoreader account, your credentials are encrypted locally using hardware-backed Android Keystore (AES-256-GCM) and transmitted solely over HTTPS directly to the server you configure.\n" +
-                    "• Optional On-Demand Open-Source Fonts: Downloaded directly from official open-source font repositories only when explicitly tapped by you.",
+                    "• Optional On-Demand Open-Source Fonts: Downloaded directly from official open-source font repositories only when explicitly tapped by you.\n" +
+                    "• Crash Reports: If the app closes unexpectedly, the technical reason is kept on your device (Settings → About → Crash reports). It is never sent anywhere; you choose whether to copy and share it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.bodyInk
             )
