@@ -131,7 +131,7 @@
 - 代码：[GNU GPL v3.0](LICENSE)。
 - 字体：各自适用自己的许可证，见上面的字体来源；内置的思源黑体使用 SIL Open Font License 1.1。
 
-ReedFlow 是独立项目，与 Reeder 及其开发者没有任何关联。Reeder 是其所有者的商标。
+
 
 ---
 
