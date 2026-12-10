@@ -17,6 +17,13 @@ SHA_FILE="${APK_FILE}.sha256"
 
 "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify "${APK_FILE}"
 
+# Keep the R8 mapping next to the private APK copy: stack traces from Settings → About → Crash
+# reports are obfuscated and can only be read with the mapping of the exact build.
+MAPPING_FILE="${ROOT_DIR}/app/build/outputs/mapping/githubRelease/mapping.txt"
+if [[ -f "${MAPPING_FILE}" ]]; then
+  cp "${MAPPING_FILE}" "${RELEASE_DIR}/ReedFlow-${TAG}-mapping.txt"
+fi
+
 HEAD_SHA="$(git rev-parse HEAD)"
 REMOTE_SHA="$(gh api repos/geekhuashan/reedflow/commits/main --jq '.sha')"
 if [[ "${HEAD_SHA}" != "${REMOTE_SHA}" ]]; then
