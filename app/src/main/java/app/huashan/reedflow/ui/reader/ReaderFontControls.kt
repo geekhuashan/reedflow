@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -330,25 +331,66 @@ private fun StyleToggle(
     }
 }
 
-/** A line of sample text in the current font, size and style, so a change is visible right away. */
+/** Bold for article titles (shared with the in-article panel) and for titles in the article list. */
+@Composable
+internal fun ReaderTitleStyleControls(
+    preferences: ReaderPreferences,
+    onUpdatePreference: ((ReaderPreferences) -> ReaderPreferences) -> Unit
+) {
+    val palette = LocalReedFlowPalette.current
+    listOf(
+        Triple("Article title", preferences.readerTitleBold) { on: Boolean ->
+            onUpdatePreference { it.copy(readerTitleBold = on) }
+        },
+        Triple("List titles", preferences.listTitleBold) { on: Boolean ->
+            onUpdatePreference { it.copy(listTitleBold = on) }
+        }
+    ).forEach { (label, on, onChange) ->
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, fontSize = 16.sp, color = palette.primaryInk)
+            StyleToggle(letter = "B", description = "$label bold", on = on, fontWeight = FontWeight.Bold, onChange = onChange)
+        }
+    }
+}
+
+/** Sample title and text in the current font, size and styles, so a change is visible right away. */
 @Composable
 internal fun ReaderFontSample(fontFamily: FontFamily, preferences: ReaderPreferences, background: Color) {
     val palette = LocalReedFlowPalette.current
-    Text(
-        text = "永和九年，岁在癸丑。The quick brown fox jumps over 1,234 lazy dogs.",
-        style = TextStyle(
-            fontFamily = fontFamily,
-            fontWeight = if (preferences.readerBodyBold) FontWeight.Bold else FontWeight.Normal,
-            fontStyle = if (preferences.readerBodyItalic) FontStyle.Italic else FontStyle.Normal,
-            fontSynthesis = FontSynthesis.All,
-            fontSize = preferences.readerFontSizeSp.sp,
-            lineHeight = (preferences.readerFontSizeSp * preferences.readerLineSpacing).sp,
-            color = palette.primaryInk
-        ),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(background)
             .padding(horizontal = 14.dp, vertical = 12.dp)
-    )
+    ) {
+        Text(
+            text = "兰亭集序 · The Orchard Letters",
+            style = TextStyle(
+                fontFamily = if (preferences.useSystemFontForTitle) FontFamily.SansSerif else fontFamily,
+                fontWeight = if (preferences.readerTitleBold) FontWeight.Bold else FontWeight.Normal,
+                fontSynthesis = FontSynthesis.All,
+                fontSize = (preferences.readerFontSizeSp * 1.25f).sp,
+                lineHeight = (preferences.readerFontSizeSp * 1.6f).sp,
+                color = palette.primaryInk
+            )
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "永和九年，岁在癸丑。The quick brown fox jumps over 1,234 lazy dogs.",
+            style = TextStyle(
+                fontFamily = fontFamily,
+                fontWeight = if (preferences.readerBodyBold) FontWeight.Bold else FontWeight.Normal,
+                fontStyle = if (preferences.readerBodyItalic) FontStyle.Italic else FontStyle.Normal,
+                fontSynthesis = FontSynthesis.All,
+                fontSize = preferences.readerFontSizeSp.sp,
+                lineHeight = (preferences.readerFontSizeSp * preferences.readerLineSpacing).sp,
+                color = palette.primaryInk
+            )
+        )
+    }
 }

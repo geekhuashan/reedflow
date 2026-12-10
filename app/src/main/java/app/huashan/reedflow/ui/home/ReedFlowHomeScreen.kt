@@ -1997,6 +1997,7 @@ private fun DateGroupedTimelineScreen(
                                     article = article,
                                     bitmapLoader = bitmapLoader,
                                     textFontFamily = state.activeReaderFontFamily,
+                                    boldTitle = state.preferences.listTitleBold,
                                     titleFontFamily = if (state.preferences.useSystemFontForTitle) {
                                         FontFamily.SansSerif
                                     } else {
@@ -2131,6 +2132,7 @@ private fun TimelineArticleRowContent(
     bitmapLoader: RemoteBitmapLoader,
     textFontFamily: FontFamily,
     titleFontFamily: FontFamily,
+    boldTitle: Boolean,
     onClick: () -> Unit
 ) {
     val palette = LocalReedFlowPalette.current
@@ -2221,7 +2223,11 @@ private fun TimelineArticleRowContent(
                         text = article.title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = titleFontFamily,
-                            fontWeight = if (article.isUnread) FontWeight.Medium else FontWeight.Normal
+                            fontWeight = when {
+                                boldTitle -> FontWeight.Bold
+                                article.isUnread -> FontWeight.Medium
+                                else -> FontWeight.Normal
+                            }
                         ),
                         color = if (article.isUnread) palette.primaryInk else palette.mutedInk.copy(alpha = 0.72f),
                         maxLines = 3,

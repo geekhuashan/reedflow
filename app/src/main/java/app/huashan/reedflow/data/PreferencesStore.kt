@@ -68,6 +68,7 @@ class PreferencesStore(context: Context) {
             readerTitleBold = prefs.getBoolean("reader_title_bold", true),
             readerTitleUppercase = prefs.getBoolean("reader_title_uppercase", false),
             readerTitleCentered = prefs.getBoolean("reader_title_centered", false),
+            listTitleBold = prefs.getBoolean("list_title_bold", true),
             bionicReadingEnabled = prefs.getBoolean("bionic_reading", false),
             autoFullTextEnabled = prefs.getBoolean("auto_full_text", false),
             articleSortOrder = ArticleSortOrder.fromId(prefs.getString("article_sort_order", ArticleSortOrder.NEWEST_FIRST.id)),
@@ -105,6 +106,7 @@ class PreferencesStore(context: Context) {
             .putBoolean("reader_title_bold", next.readerTitleBold)
             .putBoolean("reader_title_uppercase", next.readerTitleUppercase)
             .putBoolean("reader_title_centered", next.readerTitleCentered)
+            .putBoolean("list_title_bold", next.listTitleBold)
             .putBoolean("bionic_reading", next.bionicReadingEnabled)
             .putBoolean("auto_full_text", next.autoFullTextEnabled)
             .putString("article_sort_order", next.articleSortOrder.id)

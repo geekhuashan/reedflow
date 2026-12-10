@@ -199,6 +199,8 @@ data class ReaderPreferences(
     val readerTitleBold: Boolean = true,
     val readerTitleUppercase: Boolean = false,
     val readerTitleCentered: Boolean = false,
+    /** Article titles in the list are bold (synthesized for fonts with a single weight). */
+    val listTitleBold: Boolean = true,
     val bionicReadingEnabled: Boolean = false,
     val autoFullTextEnabled: Boolean = false,
     val articleSortOrder: ArticleSortOrder = ArticleSortOrder.NEWEST_FIRST,

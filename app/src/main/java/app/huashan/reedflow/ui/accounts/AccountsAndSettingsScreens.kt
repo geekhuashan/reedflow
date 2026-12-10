@@ -96,6 +96,7 @@ import app.huashan.reedflow.ui.theme.ReaderFontScript
 import app.huashan.reedflow.ui.reader.ReaderBodyStyleControls
 import app.huashan.reedflow.ui.reader.ReaderFontPicker
 import app.huashan.reedflow.ui.reader.ReaderFontSample
+import app.huashan.reedflow.ui.reader.ReaderTitleStyleControls
 import app.huashan.reedflow.ui.theme.LocalReedFlowPalette
 import app.huashan.reedflow.ui.theme.ReaderFontChoice
 import app.huashan.reedflow.ui.theme.sheetBg
@@ -576,6 +577,7 @@ fun SettingsAndSyncScreen(
                                 )
                             }
                             ReaderBodyStyleControls(preferences, onUpdatePreference)
+                            ReaderTitleStyleControls(preferences, onUpdatePreference)
                             Spacer(modifier = Modifier.height(8.dp))
                             ReaderFontSample(activeReaderFontFamily, preferences, background = palette.inputBg)
                             Text(
