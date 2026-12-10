@@ -27,5 +27,5 @@
 
 - `scripts/publish-github-release.sh` 构建、校验并把 APK 和 `.sha256` 发布为 GitHub 最新 Release；发布前 `HEAD` 必须等于 `origin/main`，`versionCode` 每次递增。
 - 应用内更新取版本号最高、带 APK 的 Release，下载后校验 SHA-256，签名不一致时系统会拒绝覆盖安装。
-- 版本号从 2.0 起按 `2.0-beta.N` 递增（应用内更新按数字比较，`2.0` 高于全部 `0.1-beta.*`）。
-- 新版本的 Release 说明写在 `docs/release-notes/<tag>.md`（如 `v2.0-beta.1.md`），发布脚本会读取并附上 SHA-256；没有这个文件时用脚本里的通用说明。
+- 版本号从 0.2 起按 `0.2-beta.N` 递增（应用内更新按数字比较，`0.2` 高于全部 `0.1-beta.*`；不要发布 2.0 这类更高的号，否则之后的 0.x 版本收不到更新）。
+- 新版本的 Release 说明写在 `docs/release-notes/<tag>.md`（如 `v0.2-beta.1.md`），发布脚本会读取并附上 SHA-256；没有这个文件时用脚本里的通用说明。

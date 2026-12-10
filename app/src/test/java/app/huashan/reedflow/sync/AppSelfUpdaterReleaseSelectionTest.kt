@@ -37,18 +37,18 @@ class AppSelfUpdaterReleaseSelectionTest {
     }
 
     @Test
-    fun `the 2_0 beta line is newer than every 0_1 beta`() {
+    fun `the 0_2 beta line is newer than every 0_1 beta`() {
         val listed = JSONArray()
             .put(release("v0.1-beta.29"))
-            .put(release("v2.0-beta.1"))
+            .put(release("v0.2-beta.1"))
             .put(release("v0.1-beta.9"))
         val chosen = AppSelfUpdater.selectNewestRelease(listed)!!
-        assertEquals("v2.0-beta.1", chosen.getString("tag_name"))
+        assertEquals("v0.2-beta.1", chosen.getString("tag_name"))
         assertTrue(AppSelfUpdater.parseReleaseJson(chosen, "0.1-beta.29").isNewer)
-        assertTrue(AppSelfUpdater.isRemoteVersionNewer("2.0-beta.1", "2.0-beta.2"))
-        assertTrue(AppSelfUpdater.isRemoteVersionNewer("2.0-beta.9", "2.0-beta.10"))
-        assertFalse(AppSelfUpdater.isRemoteVersionNewer("2.0-beta.1", "0.1-beta.29"))
-        assertFalse(AppSelfUpdater.isRemoteVersionNewer("2.0-beta.1", "2.0-beta.1"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.2-beta.1", "0.2-beta.2"))
+        assertTrue(AppSelfUpdater.isRemoteVersionNewer("0.2-beta.9", "0.2-beta.10"))
+        assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.2-beta.1", "0.1-beta.29"))
+        assertFalse(AppSelfUpdater.isRemoteVersionNewer("0.2-beta.1", "0.2-beta.1"))
     }
 
     @Test

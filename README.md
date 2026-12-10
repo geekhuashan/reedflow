@@ -26,9 +26,9 @@
 
 我平时也离不开 Readwise，所以 ReedFlow 可以直接连 Readwise Reader 账号读里面的文章，在 RSS 里点个星标就能顺手存进 Readwise。
 
-## 2.0 beta 有什么新东西
+## 0.2 beta 有什么新东西
 
-版本号从 0.1 beta 直接进到 2.0 beta：这一版把稳定性和阅读手感都过了一遍。
+从 0.1 beta 进到 0.2 beta，这一版把稳定性和阅读手感都过了一遍。
 
 - **更稳**：修掉了两个会让应用闪退的问题。一个是文章里图片地址格式不对，另一个是正文超过 2 MB。
 - **长文章不卡**：正文在后台解析，边读边排版。一篇 120 万字的文章，以前打开要卡 8 秒多，现在和打开普通文章一样快。
@@ -91,7 +91,7 @@
 2. 在手机上打开这个文件。系统可能会提示你允许浏览器或文件管理器安装应用，按提示允许即可。
 3. 以后升级不用再手动下载：到 **Settings → About ReedFlow → Check Now** 就能在线更新。每次更新都会校验 SHA-256，而且新版本的签名必须和手机上已安装的一致。
 
-需要 Android 8.0 及以上的 64 位（arm64）手机。从 0.1 beta 升级到 2.0 beta 是直接覆盖安装，订阅、已读状态和设置都会保留。
+需要 Android 8.0 及以上的 64 位（arm64）手机。从 0.1 beta 升级到 0.2 beta 是直接覆盖安装，订阅、已读状态和设置都会保留。
 
 ## 常见问题
 
@@ -142,7 +142,7 @@ ReedFlow is a calm, paper-like RSS reader for Android, inspired by Reeder.
 - **Sources:** local RSS/Atom/JSON Feed with OPML import and export, Miniflux, Feedbin, Inoreader, and Readwise Reader (Inbox, Later, Archive, and Library).
 - **Read later:** starring an article sends it to Readwise Reader, and optionally to Instapaper, Raindrop.io, Wallabag, or a custom HTTP request. When you're offline, stars wait in a queue and are sent once you're back online.
 - **Reading:** light, dark, and pure-black themes. You can pick separate CJK and Latin fonts, import your own fonts, and use full-text extraction and Bionic Reading.
-- **2.0 beta:** two crash fixes, very long articles open without freezing, and crash reports that stay on your device.
+- **0.2 beta:** two crash fixes, very long articles open without freezing, and crash reports that stay on your device.
 - **Install:** download the arm64 APK from [Releases](https://github.com/geekhuashan/reedflow/releases/latest). Android 8.0 or later is required. Later updates install from inside the app under *Settings → About ReedFlow → Check Now*.
 - **Privacy:** no analytics or ads. Credentials are encrypted with Android Keystore.
 
