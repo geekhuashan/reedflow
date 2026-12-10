@@ -144,6 +144,15 @@ object HtmlArticleParser {
         return absolutizeImgUrls(candidate.trim(), baseUrl)
     }
 
+    /** The blocks [parseBlocks] already produced for this HTML, or null when it has not been parsed. */
+    fun cachedBlocks(html: String, baseUrl: String = ""): List<ArticleBlock>? {
+        if (html.isBlank()) return emptyList()
+        val cacheKey = 31 * html.hashCode() + baseUrl.hashCode()
+        synchronized(parsedBlocksCache) {
+            return parsedBlocksCache[cacheKey]
+        }
+    }
+
     fun parseBlocks(html: String, baseUrl: String = ""): List<ArticleBlock> {
         if (html.isBlank()) return emptyList()
         val cacheKey = 31 * html.hashCode() + baseUrl.hashCode()

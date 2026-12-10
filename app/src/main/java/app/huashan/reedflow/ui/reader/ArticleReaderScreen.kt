@@ -51,6 +51,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.referentialEqualityPolicy
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -120,6 +124,7 @@ import app.huashan.reedflow.ui.theme.ReaderFontChoice
 import app.huashan.reedflow.ui.theme.ReaderFontScript
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
@@ -190,6 +195,10 @@ fun ArticleReaderScreen(
     // ---- 120Hz GPU Vertical Paper-Sheet Paging State ----
     var settledArticle by remember { mutableStateOf(article) }
     var outgoingArticle by remember { mutableStateOf<ArticleItem?>(null) }
+
+    // How many blocks the live sheet has laid out, per article. The frozen copy that slides away when
+    // paging lays out only those, not the rest of a long article the reader never reached.
+    val revealedBlockCounts = remember { HashMap<Long, Int>() }
     var outgoingLastScrollY by remember { mutableIntStateOf(0) }
     var activeScrollRef by remember { mutableStateOf<ScrollState?>(null) }
     var pendingDirection by remember { mutableIntStateOf(1) }
@@ -335,6 +344,7 @@ fun ArticleReaderScreen(
                 ) {
                     StaticArticleSheetBody(
                         article = outArt,
+                        revealedBlocks = revealedBlockCounts[outArt.id] ?: Int.MAX_VALUE,
                         initialScrollY = outgoingLastScrollY,
                         topContentPadding = contentTopPaddingDp,
                         bottomContentPadding = contentBottomPaddingDp,
@@ -702,7 +712,12 @@ fun ArticleReaderScreen(
                                 preferences = preferences,
                                 bodyTextStyle = bodyTextStyle,
                                 headlineTextStyle = headlineTextStyle,
-                                bitmapLoader = bitmapLoader
+                                bitmapLoader = bitmapLoader,
+                                active = true,
+                                onRevealed = { count ->
+                                    revealedBlockCounts.keys.retainAll(setOfNotNull(settledArticle.id, outgoingArticle?.id))
+                                    revealedBlockCounts[settledArticle.id] = count
+                                }
                             )
                         }
                     }
@@ -736,6 +751,7 @@ fun ArticleReaderScreen(
                 ) {
                     StaticArticleSheetBody(
                         article = outArt,
+                        revealedBlocks = revealedBlockCounts[outArt.id] ?: Int.MAX_VALUE,
                         initialScrollY = outgoingLastScrollY,
                         topContentPadding = contentTopPaddingDp,
                         bottomContentPadding = contentBottomPaddingDp,
@@ -1455,6 +1471,7 @@ private fun ReederNumericValueBadge(
 @Composable
 private fun StaticArticleSheetBody(
     article: ArticleItem,
+    revealedBlocks: Int,
     initialScrollY: Int,
     topContentPadding: Dp,
     bottomContentPadding: Dp,
@@ -1464,6 +1481,7 @@ private fun StaticArticleSheetBody(
     bitmapLoader: RemoteBitmapLoader
 ) {
     val frozenScroll = remember(article.id) { ScrollState(initialScrollY) }
+    val frozenBlockLimit = remember(article.id) { revealedBlocks }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1477,7 +1495,9 @@ private fun StaticArticleSheetBody(
             preferences = preferences,
             bodyTextStyle = bodyTextStyle,
             headlineTextStyle = headlineTextStyle,
-            bitmapLoader = bitmapLoader
+            bitmapLoader = bitmapLoader,
+            active = false,
+            frozenBlockLimit = frozenBlockLimit
         )
     }
 }
@@ -1491,14 +1511,17 @@ private fun ArticleContentColumn(
     preferences: ReaderPreferences,
     bodyTextStyle: TextStyle,
     headlineTextStyle: TextStyle,
-    bitmapLoader: RemoteBitmapLoader
+    bitmapLoader: RemoteBitmapLoader,
+    /** The live sheet keeps laying out more as you read; a frozen one never changes. */
+    active: Boolean,
+    /** For a frozen sheet: lay out only the blocks the live sheet had reached. */
+    frozenBlockLimit: Int = Int.MAX_VALUE,
+    onRevealed: (Int) -> Unit = {}
 ) {
     val palette = LocalReedFlowPalette.current
     val context = LocalContext.current
 
-    val blocks = remember(article.id, article.activeHtml) {
-        HtmlArticleParser.parseBlocks(article.activeHtml, article.articleUrl)
-    }
+    val blocks = rememberArticleBlocks(article)
     val dateHeader = remember(article.publishedEpochMs) {
         val fmt = DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy 'AT' HH:mm", Locale.US)
         Instant.ofEpochMilli(article.publishedEpochMs)
@@ -1589,170 +1612,297 @@ private fun ArticleContentColumn(
 
             Spacer(modifier = Modifier.height(28.dp))
 
-            blocks.forEach { block ->
-                when (block) {
-                    is ArticleBlock.Heading -> {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = block.text,
-                            style = bodyTextStyle.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = (preferences.effectiveReaderFontSizeSp + 3.5f).sp,
-                                lineHeight = ((preferences.effectiveReaderFontSizeSp + 3.5f) * 1.38f).sp,
-                                color = headlineTextStyle.color
-                            )
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                    }
-                    is ArticleBlock.Paragraph -> {
-                        Text(
-                            text = BionicReadingFormatter.format(
-                                text = block.text,
-                                enabled = preferences.bionicReadingEnabled,
-                                links = block.links,
-                                linkColor = linkTint,
-                                bold = block.bold,
-                                styles = block.styles,
-                                codeBackground = palette.elevatedBg,
-                                highlightBackground = highlightTint
-                            ),
-                            style = bodyTextStyle
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                    }
-                    is ArticleBlock.PullQuote -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(IntrinsicSize.Min)
-                                .padding(vertical = 4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(2.5.dp)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(palette.mutedInk)
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                text = BionicReadingFormatter.format(
-                                    text = block.text,
-                                    enabled = preferences.bionicReadingEnabled,
-                                    links = block.links,
-                                    linkColor = linkTint,
-                                    bold = block.bold,
-                                    styles = block.styles,
-                                    codeBackground = palette.elevatedBg,
-                                    highlightBackground = highlightTint
-                                ),
-                                style = bodyTextStyle.copy(color = palette.secondaryInk)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(20.dp))
-                    }
-                    is ArticleBlock.ListItem -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = (block.level * 20).dp, bottom = 12.dp)
-                        ) {
-                            Text(
-                                text = "${block.bullet} ",
-                                style = bodyTextStyle.copy(color = palette.mutedInk)
-                            )
-                            Text(
-                                text = BionicReadingFormatter.format(
-                                    text = block.text,
-                                    enabled = preferences.bionicReadingEnabled,
-                                    links = block.links,
-                                    linkColor = linkTint,
-                                    bold = block.bold,
-                                    styles = block.styles,
-                                    codeBackground = palette.elevatedBg,
-                                    highlightBackground = highlightTint
-                                ),
-                                style = bodyTextStyle
-                            )
-                        }
-                    }
-                    is ArticleBlock.CodeBlock -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.elevatedBg)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(14.dp)
-                        ) {
-                            Text(
-                                text = block.code,
-                                style = TextStyle(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 14.5.sp,
-                                    lineHeight = 22.sp,
-                                    color = palette.bodyInk
-                                )
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(20.dp))
-                    }
-                    is ArticleBlock.Table -> {
-                        ReaderTableBlock(table = block, bodyTextStyle = bodyTextStyle)
-                        Spacer(modifier = Modifier.height(20.dp))
-                    }
-                    is ArticleBlock.Image -> {
-                        FullWidthRemoteImage(
-                            imageUrl = block.url,
-                            altText = block.alt,
-                            loader = bitmapLoader
-                        )
-                        Spacer(modifier = Modifier.height(20.dp))
-                    }
-                    is ArticleBlock.EmbeddedMedia -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.elevatedBg)
-                                .clickable {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(block.url))
-                                        )
-                                    }
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "▶ ${block.providerLabel}",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.primaryInk
-                                )
-                                Text(
-                                    text = block.url,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.mutedInk,
-                                    maxLines = 1
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            MonochromeExternalWebGlyph(tint = palette.secondaryInk, size = 18.dp)
-                        }
-                        Spacer(modifier = Modifier.height(20.dp))
-                    }
-                    ArticleBlock.Divider -> {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 16.dp),
-                            thickness = 0.5.dp,
-                            color = palette.hairline
-                        )
-                    }
+            if (blocks == null) {
+                Text(
+                    text = "Preparing this long article…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.mutedInk
+                )
+            } else {
+                val revealed = if (active) {
+                    rememberRevealedBlockCount(blocks, scrollState).also { count -> SideEffect { onRevealed(count) } }
+                } else {
+                    minOf(frozenBlockLimit, blocks.size)
+                }
+                for (index in 0 until revealed) {
+                    ArticleBlockView(
+                        block = blocks[index],
+                        preferences = preferences,
+                        bodyTextStyle = bodyTextStyle,
+                        headlineTextStyle = headlineTextStyle,
+                        linkTint = linkTint,
+                        highlightTint = highlightTint,
+                        bitmapLoader = bitmapLoader
+                    )
                 }
             }
+        }
+    }
+}
+
+/**
+ * The article's blocks, or null while a long article is still parsing in the background. A short
+ * article parses right here (a few milliseconds); parsing a long one on the main thread froze the
+ * reader for a second or more. While a longer version of the same article parses (the full text
+ * replacing the summary), the previous blocks stay on screen.
+ */
+@Composable
+private fun rememberArticleBlocks(article: ArticleItem): List<ArticleBlock>? {
+    val html = article.activeHtml
+    val baseUrl = article.articleUrl
+    val ready = remember(html, baseUrl) {
+        HtmlArticleParser.cachedBlocks(html, baseUrl)
+            ?: if (html.length <= SYNC_PARSE_MAX_CHARS) parseBlocksSafely(html, baseUrl) else null
+    }
+    var lastParsed by remember(article.id) {
+        mutableStateOf<List<ArticleBlock>?>(null, referentialEqualityPolicy())
+    }
+    if (ready == null) {
+        LaunchedEffect(html, baseUrl) {
+            lastParsed = withContext(Dispatchers.Default) { parseBlocksSafely(html, baseUrl) }
+        }
+    } else {
+        SideEffect { lastParsed = ready }
+    }
+    return ready ?: lastParsed
+}
+
+/**
+ * How many of [blocks] are composed so far. About ten screens appear at once; more is laid out, a
+ * slice per frame, only as the reader gets within a few screens of the end of what is there, so a
+ * very long article never holds up a frame and text nobody scrolls to is never laid out.
+ */
+@Composable
+private fun rememberRevealedBlockCount(blocks: List<ArticleBlock>, scrollState: ScrollState): Int {
+    var revealed by remember(blocks) { mutableIntStateOf(revealEnd(blocks, 0, FIRST_REVEAL_CHARS)) }
+    val lookaheadPx = with(LocalDensity.current) { REVEAL_LOOKAHEAD.toPx() }
+    LaunchedEffect(blocks, scrollState) {
+        while (revealed < blocks.size) {
+            snapshotFlow { scrollState.maxValue - scrollState.value < lookaheadPx }.first { it }
+            withFrameNanos { }
+            revealed = revealEnd(blocks, revealed, NEXT_REVEAL_CHARS)
+        }
+    }
+    return revealed
+}
+
+/** An article whose HTML cannot be parsed shows a note instead of closing the app. */
+private fun parseBlocksSafely(html: String, baseUrl: String): List<ArticleBlock> = try {
+    HtmlArticleParser.parseBlocks(html, baseUrl)
+} catch (e: Throwable) {
+    listOf(
+        ArticleBlock.Paragraph(
+            "This article could not be shown here. Tap the title to open it in the browser."
+        )
+    )
+}
+
+/** Articles up to this length parse during composition; longer ones parse in the background. */
+private const val SYNC_PARSE_MAX_CHARS = 50_000
+/** Text laid out when an article opens (about ten screens), and per frame after that. */
+internal const val FIRST_REVEAL_CHARS = 5_000
+internal const val NEXT_REVEAL_CHARS = 2_500
+/** More is laid out once the bottom of the screen is this close to the end of what is there. */
+private val REVEAL_LOOKAHEAD = 2400.dp
+
+/** Index just past the blocks from [start] that fit in [budgetChars]; always moves on by at least one. */
+internal fun revealEnd(blocks: List<ArticleBlock>, start: Int, budgetChars: Int): Int {
+    var end = start
+    var used = 0
+    while (end < blocks.size) {
+        val cost = revealCost(blocks[end])
+        if (end > start && used + cost > budgetChars) break
+        used += cost
+        end++
+    }
+    return end
+}
+
+/** Rough layout cost of a block in characters of text. */
+private fun revealCost(block: ArticleBlock): Int = when (block) {
+    is ArticleBlock.Heading -> block.text.length + 40
+    is ArticleBlock.Paragraph -> block.text.length + 20
+    is ArticleBlock.PullQuote -> block.text.length + 40
+    is ArticleBlock.ListItem -> block.text.length + 20
+    is ArticleBlock.CodeBlock -> block.code.length + 40
+    is ArticleBlock.Table -> block.rows.sumOf { row -> row.sumOf { it.length } + 40 }
+    is ArticleBlock.Image -> 600
+    is ArticleBlock.EmbeddedMedia -> 200
+    ArticleBlock.Divider -> 20
+}
+
+@Composable
+private fun ArticleBlockView(
+    block: ArticleBlock,
+    preferences: ReaderPreferences,
+    bodyTextStyle: TextStyle,
+    headlineTextStyle: TextStyle,
+    linkTint: Color,
+    highlightTint: Color,
+    bitmapLoader: RemoteBitmapLoader
+) {
+    val palette = LocalReedFlowPalette.current
+    val context = LocalContext.current
+    when (block) {
+        is ArticleBlock.Heading -> {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = block.text,
+                style = bodyTextStyle.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = (preferences.effectiveReaderFontSizeSp + 3.5f).sp,
+                    lineHeight = ((preferences.effectiveReaderFontSizeSp + 3.5f) * 1.38f).sp,
+                    color = headlineTextStyle.color
+                )
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+        is ArticleBlock.Paragraph -> {
+            Text(
+                text = BionicReadingFormatter.format(
+                    text = block.text,
+                    enabled = preferences.bionicReadingEnabled,
+                    links = block.links,
+                    linkColor = linkTint,
+                    bold = block.bold,
+                    styles = block.styles,
+                    codeBackground = palette.elevatedBg,
+                    highlightBackground = highlightTint
+                ),
+                style = bodyTextStyle
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+        is ArticleBlock.PullQuote -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(vertical = 4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(palette.mutedInk)
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Text(
+                    text = BionicReadingFormatter.format(
+                        text = block.text,
+                        enabled = preferences.bionicReadingEnabled,
+                        links = block.links,
+                        linkColor = linkTint,
+                        bold = block.bold,
+                        styles = block.styles,
+                        codeBackground = palette.elevatedBg,
+                        highlightBackground = highlightTint
+                    ),
+                    style = bodyTextStyle.copy(color = palette.secondaryInk)
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+        is ArticleBlock.ListItem -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = (block.level * 20).dp, bottom = 12.dp)
+            ) {
+                Text(
+                    text = "${block.bullet} ",
+                    style = bodyTextStyle.copy(color = palette.mutedInk)
+                )
+                Text(
+                    text = BionicReadingFormatter.format(
+                        text = block.text,
+                        enabled = preferences.bionicReadingEnabled,
+                        links = block.links,
+                        linkColor = linkTint,
+                        bold = block.bold,
+                        styles = block.styles,
+                        codeBackground = palette.elevatedBg,
+                        highlightBackground = highlightTint
+                    ),
+                    style = bodyTextStyle
+                )
+            }
+        }
+        is ArticleBlock.CodeBlock -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.elevatedBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(14.dp)
+            ) {
+                Text(
+                    text = block.code,
+                    style = TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.5.sp,
+                        lineHeight = 22.sp,
+                        color = palette.bodyInk
+                    )
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+        is ArticleBlock.Table -> {
+            ReaderTableBlock(table = block, bodyTextStyle = bodyTextStyle)
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+        is ArticleBlock.Image -> {
+            FullWidthRemoteImage(
+                imageUrl = block.url,
+                altText = block.alt,
+                loader = bitmapLoader
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+        is ArticleBlock.EmbeddedMedia -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.elevatedBg)
+                    .clickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(block.url))
+                            )
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "▶ ${block.providerLabel}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.primaryInk
+                    )
+                    Text(
+                        text = block.url,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.mutedInk,
+                        maxLines = 1
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                MonochromeExternalWebGlyph(tint = palette.secondaryInk, size = 18.dp)
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+        ArticleBlock.Divider -> {
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 16.dp),
+                thickness = 0.5.dp,
+                color = palette.hairline
+            )
         }
     }
 }
