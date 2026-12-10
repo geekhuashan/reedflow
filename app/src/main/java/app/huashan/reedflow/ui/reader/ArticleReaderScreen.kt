@@ -234,11 +234,17 @@ fun ArticleReaderScreen(
 
     // Smooth GPU bar-hide animation (0f = bars shown, 1f = bars hidden offscreen)
     val effectiveBarsHidden = ((barsHidden && preferences.autoHideReaderBars) && !showMorePanel) || isPullingBottomForNext
+    // Read from long-lived scroll/pointer coroutines, which would otherwise see stale values.
+    val latestBarsHidden by rememberUpdatedState(effectiveBarsHidden)
+    val latestAutoHide by rememberUpdatedState(preferences.autoHideReaderBars)
     val barHideProgress by animateFloatAsState(
         targetValue = if (effectiveBarsHidden) 1f else 0f,
         animationSpec = spring(dampingRatio = 1.0f, stiffness = 440f),
         label = "reader_bars_auto_hide"
     )
+    // Buttons keep working while a bar is still mostly on screen, so a tap that lands just as it starts
+    // sliding away still counts instead of doing nothing.
+    val barsTappable = barHideProgress < 0.5f
     val moreSheetProgress by animateFloatAsState(
         targetValue = if (showMorePanel) 1f else 0f,
         animationSpec = spring(dampingRatio = 1.0f, stiffness = 430f),
@@ -292,8 +298,11 @@ fun ArticleReaderScreen(
     val shadowHeightPx = with(density) { 18.dp.toPx() }
     val pullThresholdPx = with(density) { 74.dp.toPx() }
     val maxPullDampedPx = with(density) { 164.dp.toPx() }
-    val hideScrollThresholdPx = with(density) { 18.dp.toPx() }
+    // Bars hide only after a deliberate read-scroll, so a nudge while reaching for a button keeps them.
+    val hideScrollThresholdPx = with(density) { 80.dp.toPx() }
     val showScrollThresholdPx = with(density) { 32.dp.toPx() }
+    // Within this distance of the end of an article the bars come back, with the next-article button.
+    val endRevealPx = with(density) { 16.dp.toPx() }
 
     Box(
         modifier = Modifier
@@ -343,7 +352,8 @@ fun ArticleReaderScreen(
                     activeScrollRef = scrollState
                 }
 
-                // Auto-hide / auto-show bars on scroll direction (exact iOS Reeder behavior!)
+                // Bars hide when you scroll down to read and come back when you scroll up, at the top,
+                // and at the end of the article (so "next article" is in reach when you finish).
                 LaunchedEffect(scrollState) {
                     var lastScrollY = scrollState.value
                     var downAccum = 0
@@ -351,27 +361,30 @@ fun ArticleReaderScreen(
                     androidx.compose.runtime.snapshotFlow { scrollState.value }.collect { y ->
                         val dy = y - lastScrollY
                         lastScrollY = y
-                        if (y <= 10) {
+                        val atEnd = scrollState.maxValue > 0 && y >= scrollState.maxValue - endRevealPx
+                        if (y <= 10 || atEnd) {
                             downAccum = 0
                             upAccum = 0
                             if (barsHidden) barsHidden = false
                             return@collect
                         }
                         if (dy > 0) {
-                            // Scrolling down to read -> auto-hide top & bottom bars when enabled!
-                            downAccum += dy
                             upAccum = 0
-                            if (preferences.autoHideReaderBars && downAccum >= hideScrollThresholdPx && !barsHidden) {
-                                barsHidden = true
-                                showMorePanel = false
+                            if (barsHidden) {
+                                // Count only scrolling done while the bars are up: after a tap brings them
+                                // back, a small slip of the thumb must not hide them again at once.
+                                downAccum = 0
+                            } else {
+                                downAccum += dy
+                                if (latestAutoHide && downAccum >= hideScrollThresholdPx) {
+                                    barsHidden = true
+                                    showMorePanel = false
+                                }
                             }
                         } else if (dy < 0) {
-                            // Scrolling back up -> reveal bars once deliberate upward motion occurs
                             upAccum += -dy
                             downAccum = 0
-                            // Avoid flashing bars back on if we're right at maxValue bouncing off bottom pull
-                            val nearBottom = scrollState.maxValue > 0 && y >= scrollState.maxValue - 8
-                            if (upAccum >= showScrollThresholdPx && barsHidden && !nearBottom) {
+                            if (upAccum >= showScrollThresholdPx && barsHidden) {
                                 barsHidden = false
                             }
                         }
@@ -429,10 +442,9 @@ fun ArticleReaderScreen(
                                 coroutineScope.launch { pullOffsetAnim.snapTo(damped) }
                                 return Offset(0f, available.y)
                             }
-                            // Bottom pull-up -> Next Article (`∨`, auto-hiding bars cleanly)
+                            // Bottom pull-up -> Next Article (`∨`); bars step aside only while pulling
                             if (available.y < 0f && !scrollState.canScrollForward && latestNext != null) {
                                 isPullingBottomForNext = true
-                                barsHidden = true
                                 showMorePanel = false
                                 rawPullPx += available.y
                                 val damped = (rawPullPx * 0.54f).coerceAtLeast(-maxPullDampedPx)
@@ -625,6 +637,31 @@ fun ArticleReaderScreen(
                                         if (downEvt.changes.size > 1) continue
                                         val downPos = firstDown.position
                                         val downTime = firstDown.uptimeMillis
+                                        val inHiddenBarStrip = latestBarsHidden && (
+                                            downPos.y >= size.height - bottomSlideDistancePx ||
+                                                downPos.y <= topSlideDistancePx
+                                            )
+                                        if (inHiddenBarStrip) {
+                                            // A tap where a hidden bar sits only brings the bars back; it must not
+                                            // open a link or image underneath. Scrolls and long presses pass through.
+                                            var moved = false
+                                            while (true) {
+                                                val evt = awaitPointerEvent(PointerEventPass.Initial)
+                                                if (evt.changes.size > 1) moved = true
+                                                val ch = evt.changes.firstOrNull { it.id == firstDown.id } ?: break
+                                                val dx = ch.position.x - downPos.x
+                                                val dy = ch.position.y - downPos.y
+                                                if (dx * dx + dy * dy > slopSq) moved = true
+                                                if (!ch.pressed) {
+                                                    if (!moved && ch.uptimeMillis - downTime <= 400L) {
+                                                        ch.consume()
+                                                        barsHidden = false
+                                                    }
+                                                    break
+                                                }
+                                            }
+                                            continue
+                                        }
                                         var movedOrMulti = false
                                         var wasConsumedByChild = false
                                         while (true) {
@@ -640,7 +677,7 @@ fun ArticleReaderScreen(
                                                 if (!movedOrMulti && !wasConsumedByChild && dt in 15L..280L) {
                                                     if (showMorePanel) {
                                                         showMorePanel = false
-                                                    } else if (preferences.autoHideReaderBars) {
+                                                    } else if (latestAutoHide) {
                                                         barsHidden = !barsHidden
                                                     }
                                                 }
@@ -748,7 +785,7 @@ fun ArticleReaderScreen(
                             .align(Alignment.CenterStart)
                             .size(44.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !effectiveBarsHidden, onClick = onClose),
+                            .clickable(enabled = barsTappable, onClick = onClose),
                         contentAlignment = Alignment.Center
                     ) {
                         MonochromeCloseGlyph(
@@ -762,7 +799,7 @@ fun ArticleReaderScreen(
                             .align(Alignment.Center)
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (showMorePanel) palette.elevatedBg else Color.Transparent)
-                            .clickable(enabled = !effectiveBarsHidden) { showMorePanel = !showMorePanel }
+                            .clickable(enabled = barsTappable) { showMorePanel = !showMorePanel }
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -777,7 +814,7 @@ fun ArticleReaderScreen(
                             .align(Alignment.CenterEnd)
                             .size(44.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !effectiveBarsHidden) {
+                            .clickable(enabled = barsTappable) {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_SUBJECT, article.title)
@@ -827,7 +864,7 @@ fun ArticleReaderScreen(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !effectiveBarsHidden, onClick = onToggleRead),
+                            .clickable(enabled = barsTappable, onClick = onToggleRead),
                         contentAlignment = Alignment.Center
                     ) {
                         MonochromeRingGlyph(
@@ -841,7 +878,7 @@ fun ArticleReaderScreen(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !effectiveBarsHidden, onClick = onToggleStar),
+                            .clickable(enabled = barsTappable, onClick = onToggleStar),
                         contentAlignment = Alignment.Center
                     ) {
                         MonochromeStarGlyph(
@@ -856,7 +893,7 @@ fun ArticleReaderScreen(
                             .size(46.dp)
                             .clip(CircleShape)
                             .clickable(
-                                enabled = !effectiveBarsHidden && hasNextArticle && outgoingArticle == null,
+                                enabled = barsTappable && hasNextArticle && outgoingArticle == null,
                                 onClick = {
                                     pendingDirection = 1
                                     pendingReleaseFraction = 0f
@@ -877,7 +914,7 @@ fun ArticleReaderScreen(
                             .size(46.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (fullTextActive) palette.elevatedBg else Color.Transparent)
-                            .clickable(enabled = !effectiveBarsHidden, onClick = onToggleFullText),
+                            .clickable(enabled = barsTappable, onClick = onToggleFullText),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isExtractingFullText) {
@@ -899,7 +936,7 @@ fun ArticleReaderScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (brOn) palette.elevatedBg else Color.Transparent)
-                            .clickable(enabled = !effectiveBarsHidden, onClick = onToggleBionicReading)
+                            .clickable(enabled = barsTappable, onClick = onToggleBionicReading)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
