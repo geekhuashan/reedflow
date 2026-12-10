@@ -31,6 +31,12 @@ if [[ "${HEAD_SHA}" != "${REMOTE_SHA}" ]]; then
   exit 1
 fi
 
+NOTES_FILE="${ROOT_DIR}/docs/release-notes/${TAG}.md"
+if [[ -f "${NOTES_FILE}" ]]; then
+  NOTES="$(cat "${NOTES_FILE}")
+
+SHA-256 (\`$(basename "${APK_FILE}")\`): $(awk '{print $1}' "${SHA_FILE}")"
+else
 NOTES="ReedFlow ${TAG} (arm64-v8a Android OTA Release)
 
 - Signed with persistent local Upload Key (in-place cover update supported)
@@ -38,6 +44,7 @@ NOTES="ReedFlow ${TAG} (arm64-v8a Android OTA Release)
 - Device-local font import and independent reader body bold/italic controls
 - Native Miniflux REST API v1 + Local RSS/OPML + Feedbin + Inoreader
 - SHA-256: $(awk '{print $1}' "${SHA_FILE}")"
+fi
 
 # Every new build is published as the repository's "latest" release (not a pre-release): GitHub
 # lists the latest release first, and older in-app updaters (before v0.1-beta.15) only read the

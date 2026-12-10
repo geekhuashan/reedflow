@@ -689,12 +689,13 @@ fun ReedFlowRootApp(viewModel: ReedFlowViewModel) {
                         when (modalRoute) {
                             is ReedFlowRoute.AddAndAccounts -> {
                                 val localAcct = state.accounts.firstOrNull { it.provider == AccountProvider.LOCAL }
-                                val localFeedCount = state.accountSummaries
+                                // Articles stored for the local account (the summary has no feed count).
+                                val localArticleCount = state.accountSummaries
                                     .firstOrNull { it.account.id == localAcct?.id }?.totalCount ?: 0
                                 AddAndAccountsScreen(
                                     accounts = state.accounts,
                                     existingFolders = state.feeds.map { it.folderTitle }.distinct(),
-                                    localFeedCount = localFeedCount,
+                                    localArticleCount = localArticleCount,
                                     servicesOnlyMode = modalRoute.servicesOnlyMode,
                                     isDiscovering = state.isDiscoveringFeed,
                                     discoveredCandidate = state.discoveredCandidate,

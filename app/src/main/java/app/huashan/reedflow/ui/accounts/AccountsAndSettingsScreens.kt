@@ -1281,7 +1281,7 @@ private fun CapsuleActionButton(
 fun AddAndAccountsScreen(
     accounts: List<SyncAccount>,
     existingFolders: List<String>,
-    localFeedCount: Int,
+    localArticleCount: Int,
     servicesOnlyMode: Boolean = false,
     isDiscovering: Boolean,
     discoveredCandidate: DiscoveredFeedCandidate?,
@@ -1571,7 +1571,7 @@ fun AddAndAccountsScreen(
 
             AccountProviderRow(
                 title = "On-Device Local RSS",
-                subtitle = "Offline SQLite storage ($localFeedCount local feeds)",
+                subtitle = "Offline SQLite storage ($localArticleCount ${if (localArticleCount == 1) "article" else "articles"})",
                 badgeText = "Local",
                 onClick = {}
             )
