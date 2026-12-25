@@ -87,6 +87,16 @@
 
 ## 安装
 
+### Google Play（封闭式测试）
+
+1. 先加入测试群组：[ReedFlow Testers](https://groups.google.com/g/reedflow-testers)（自助加入，仅用于获取测试资格）。
+2. 在网页端确认参与测试：[成为测试人员](https://play.google.com/apps/testing/app.huashan.reedflow)。
+3. 前往 [Google Play](https://play.google.com/store/apps/details?id=app.huashan.reedflow) 安装。
+
+> Google Play 版本由 Play 应用签名重新签名，与 GitHub 渠道的 APK 无法直接覆盖安装。如需切换，请先在应用内导出 OPML 备份。
+
+### GitHub Release（APK）
+
 1. 打开 [Releases](https://github.com/geekhuashan/reedflow/releases/latest)，下载 `ReedFlow-v…-android-arm64-v8a.apk`。
 2. 在手机上打开这个文件。系统可能会提示你允许浏览器或文件管理器安装应用，按提示允许即可。
 3. 以后升级不用再手动下载：到 **Settings → About ReedFlow → Check Now** 就能在线更新。每次更新都会校验 SHA-256，而且新版本的签名必须和手机上已安装的一致。
@@ -143,7 +153,9 @@ ReedFlow is a calm, paper-like RSS reader for Android, inspired by Reeder.
 - **Read later:** starring an article sends it to Readwise Reader, and optionally to Instapaper, Raindrop.io, Wallabag, or a custom HTTP request. When you're offline, stars wait in a queue and are sent once you're back online.
 - **Reading:** light, dark, and pure-black themes. You can pick separate CJK and Latin fonts, import your own fonts, and use full-text extraction and Bionic Reading.
 - **0.2 beta:** two crash fixes, very long articles open without freezing, and crash reports that stay on your device.
-- **Install:** download the arm64 APK from [Releases](https://github.com/geekhuashan/reedflow/releases/latest). Android 8.0 or later is required. Later updates install from inside the app under *Settings → About ReedFlow → Check Now*.
+- **Install:**
+  - **Google Play (Closed Testing):** join the [ReedFlow Testers Google Group](https://groups.google.com/g/reedflow-testers), opt in on the [testing page](https://play.google.com/apps/testing/app.huashan.reedflow), then install from [Google Play](https://play.google.com/store/apps/details?id=app.huashan.reedflow).
+  - **GitHub Release (APK):** download the arm64 APK from [Releases](https://github.com/geekhuashan/reedflow/releases/latest). Android 8.0 or later is required. Later updates install from inside the app under *Settings → About ReedFlow → Check Now*.
 - **Privacy:** no analytics or ads. Credentials are encrypted with Android Keystore.
 
 Licensed under GPL-3.0. ReedFlow is not affiliated with Reeder or its developer.
